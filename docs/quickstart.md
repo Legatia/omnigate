@@ -35,8 +35,15 @@ curl http://localhost:8080/v1/chat/completions   -H "Authorization: Bearer <the 
 `claude` (Anthropic), with prices of zero; change the model ids to ones
 your account has, and the gateway picks the change up without a restart.
 A model whose provider has no key in `.env` answers with that provider's
-own "unauthorized". Everything in [Configuration](configuration.md)
+own "unauthorized", and the dashboard's **Configuration** section names
+the variable as missing. Everything in [Configuration](configuration.md)
 applies to that file.
+
+`.env` and `compose.yaml` already carry the key variables of every provider
+in [Providers](providers.md) under the names its examples use, text and
+media; fill in the ones you have. A provider under another name: add the
+variable to `.env` and a line for it to the `dataplane` service's
+`environment` in `compose.yaml` (or to `control`'s, for a media provider).
 
 `docker compose down` stops it; add `-v` to also delete its data.
 

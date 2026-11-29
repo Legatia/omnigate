@@ -286,10 +286,13 @@ defmodule OmnigateControl.AdminKeysTest do
       assert %{"model" => _, "strategy" => _, "targets" => [%{"upstream" => _, "model" => _, "weight" => _} | _]} = hd(config["routes"])
 
       for secret <- [raw, OmnigateControl.sha256_hex(raw), "super-secret-signing-value", "key_sha256"], do: refute(conn.resp_body =~ secret)
-      # The config and key sections never name the variables provider keys are read from. (Only those sections:
-      # a recent job that failed over a missing key says `missing_api_key_env:<VAR>` in its attempts, by design,
-      # and whether such a job is among the newest depends on which tests ran before this one.)
-      refute JSON.encode!(Map.take(o, ["config", "keys"])) =~ "api_key_env"
+      # The config section names the variable each provider key is read from, and whether it is set (see
+      # key_presence_test.exs), so that an operator can see which key is missing; never a key's value.
+      for u <- config["upstreams"] ++ config["media"]["upstreams"], value = System.get_env(u["api_key_env"] || ""), value not in [nil, ""] do
+        refute conn.resp_body =~ value
+      end
+
+      refute JSON.encode!(o["keys"]) =~ "api_key_env"
       assert Enum.find(o["keys"], &(&1["has_webhook_secret"] == true))
       assert {401, _, _} = request(:get, "/admin/overview", nil, [])
     end

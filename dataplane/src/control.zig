@@ -9,6 +9,7 @@ const http = std.http;
 const config = @import("config.zig");
 const framing = @import("framing.zig");
 const App = @import("main.zig").App;
+const keycheck = @import("keycheck.zig");
 
 const log = std.log.scoped(.control);
 
@@ -26,6 +27,11 @@ const max_response_bytes = 256 * 1024 * 1024;
 /// reset by the peer. We also skip the connection pool (`keep_alive = false`)
 /// so a restarted control plane never leaves us holding a dead socket.
 fn call(app: *App, method: http.Method, path: []const u8, payload: ?[]const u8, out: ?*Io.Writer) anyerror!http.Status {
+    return callWith(app, method, path, payload, out, &.{});
+}
+
+/// `call` with more request headers, sent after the internal token.
+fn callWith(app: *App, method: http.Method, path: []const u8, payload: ?[]const u8, out: ?*Io.Writer, more: []const http.Header) anyerror!http.Status {
     const Race = union(enum) {
         done: anyerror!http.Status,
         timer: Io.Cancelable!void,
@@ -34,7 +40,7 @@ fn call(app: *App, method: http.Method, path: []const u8, payload: ?[]const u8, 
     var race: Io.Select(Race) = .init(app.io, &results);
 
     // No spare concurrency: better an untimed call than none.
-    race.concurrent(.done, callUntimed, .{ app, method, path, payload, out }) catch return callUntimed(app, method, path, payload, out);
+    race.concurrent(.done, callUntimed, .{ app, method, path, payload, out, more }) catch return callUntimed(app, method, path, payload, out, more);
     race.concurrent(.timer, sleepMs, .{ app.io, call_timeout_ms.load(.acquire) }) catch {};
 
     const first = race.await() catch |err| {
@@ -83,12 +89,16 @@ fn sleepMs(io: Io, ms: u32) Io.Cancelable!void {
     return io.sleep(.fromMilliseconds(ms), .awake);
 }
 
-fn callUntimed(app: *App, method: http.Method, path: []const u8, payload: ?[]const u8, out: ?*Io.Writer) anyerror!http.Status {
+fn callUntimed(app: *App, method: http.Method, path: []const u8, payload: ?[]const u8, out: ?*Io.Writer, more: []const http.Header) anyerror!http.Status {
     const url = try std.fmt.allocPrint(app.gpa, "{s}{s}", .{ app.control_url, path });
     defer app.gpa.free(url);
     const uri = try std.Uri.parse(url);
 
-    const extra = [_]http.Header{.{ .name = internal_header, .value = app.internal_token }};
+    var extra_buf: [4]http.Header = undefined;
+    extra_buf[0] = .{ .name = internal_header, .value = app.internal_token };
+    const n_more = @min(more.len, extra_buf.len - 1);
+    @memcpy(extra_buf[1 .. 1 + n_more], more[0..n_more]);
+    const extra = extra_buf[0 .. 1 + n_more];
     var req = try app.client.request(method, uri, .{
         .keep_alive = false,
         .redirect_behavior = .unhandled,
@@ -97,7 +107,7 @@ fn callUntimed(app: *App, method: http.Method, path: []const u8, payload: ?[]con
             .accept_encoding = .{ .override = "identity" },
             .user_agent = .{ .override = @import("main.zig").user_agent },
         },
-        .extra_headers = &extra,
+        .extra_headers = extra,
     });
     // The response body is read here, never by std, and the connection is
     // closed unless the exchange is proven complete (see framing.finish).
@@ -134,12 +144,21 @@ fn callUntimed(app: *App, method: http.Method, path: []const u8, payload: ?[]con
     return status;
 }
 
-/// Fetch `/internal/config` and install it if its version changed.
+/// Fetch `/internal/config` and install it if its version changed. The
+/// request carries which provider keys this process lacks for the config
+/// it serves now (`keycheck.zig`), once there is one.
 pub fn syncOnce(app: *App) !void {
     var body: Io.Writer.Allocating = .init(app.gpa);
     defer body.deinit();
 
-    const status = try call(app, .GET, "/internal/config", null, &body.writer);
+    var more: [2]http.Header = undefined;
+    var n_more: usize = 0;
+    if (app.keys_missing_known) {
+        more[0] = .{ .name = keycheck.header_instance, .value = &app.instance };
+        more[1] = .{ .name = keycheck.header_missing, .value = app.keys_missing.items };
+        n_more = 2;
+    }
+    const status = try callWith(app, .GET, "/internal/config", null, &body.writer, more[0..n_more]);
     if (status != .ok) {
         log.warn("config fetch returned {d}", .{@backingInt(status)});
         return error.BadStatus;
@@ -148,6 +167,30 @@ pub fn syncOnce(app: *App) !void {
     // targets is confirmed as of now (see `syncedAgoMs`).
     app.config_synced_ms.store(Io.Timestamp.now(app.io, .awake).toMilliseconds(), .release);
     if (try install(app, body.written())) saveCache(app, body.written());
+    checkKeys(app);
+}
+
+/// Works out which provider keys the current config names that this process
+/// does not have, for the next poll's report, and logs it when it changed.
+/// Only `syncOnce` (one task at a time: the first sync, then the poll loop)
+/// and `loadCache` call it. Best effort: out of memory, nothing changes.
+pub fn checkKeys(app: *App) void {
+    const snap = app.store.get(app.io) orelse return;
+    const now = keycheck.missing(app.gpa, snap.upstreams, app.env) catch return;
+    defer app.gpa.free(now);
+    if (app.keys_missing_known and std.mem.eql(u8, now, app.keys_missing.items)) return;
+    app.keys_missing.clearRetainingCapacity();
+    app.keys_missing.appendSlice(app.gpa, now) catch {
+        app.keys_missing_known = false;
+        return;
+    };
+    const first = !app.keys_missing_known;
+    app.keys_missing_known = true;
+    if (now.len > 0) {
+        log.warn("provider key variables not set in this process: {s}. Requests to their upstreams are sent without a key, and the providers refuse them.", .{now});
+    } else if (!first) {
+        log.info("every provider key variable the config names is set", .{});
+    }
 }
 
 /// Milliseconds since the control plane last answered a config poll, or null
@@ -192,6 +235,7 @@ pub fn loadCache(app: *App) !void {
     const bytes = try Io.Dir.cwd().readFileAlloc(app.io, path, app.gpa, .limited(64 * 1024 * 1024));
     defer app.gpa.free(bytes);
     _ = try install(app, bytes);
+    checkKeys(app);
 }
 
 /// Best effort: a cache that cannot be written only costs the restart case.

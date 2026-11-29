@@ -13,6 +13,7 @@
         "claude",
         "gpt",
         "gemini",
+        "grok",
         "image",
         "video",
         "image-sync",
@@ -54,6 +55,12 @@
       "base_url": "https://generativelanguage.googleapis.com",
       "api_key_env": "GEMINI_API_KEY",
       "v1_path": "/v1beta/openai"
+    },
+    {
+      "name": "xai",
+      "kind": "openai",
+      "base_url": "https://api.x.ai",
+      "api_key_env": "XAI_API_KEY"
     }
   ],
   "routes": [
@@ -86,6 +93,17 @@
         {
           "upstream": "gemini",
           "model": "<gemini model id>",
+          "price_in_per_mtok": 0.0,
+          "price_out_per_mtok": 0.0
+        }
+      ]
+    },
+    {
+      "model": "grok",
+      "targets": [
+        {
+          "upstream": "xai",
+          "model": "<xai model id>",
           "price_in_per_mtok": 0.0,
           "price_out_per_mtok": 0.0
         }

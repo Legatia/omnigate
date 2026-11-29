@@ -70,6 +70,8 @@ defmodule OmnigateControl.Application do
       {OmnigateControl.ConfigStore, path: config},
       # What data planes tell each other about rate limits; holds no files.
       OmnigateControl.LimitSync,
+      # Which provider keys the data planes say they lack; holds no files.
+      OmnigateControl.KeyPresence,
       # Checks of attested upstreams run as tasks; the manager decides when.
       {Task.Supervisor, name: OmnigateControl.Attestation.TaskSup},
       OmnigateControl.Attestation.Manager,

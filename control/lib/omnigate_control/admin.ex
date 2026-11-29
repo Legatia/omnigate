@@ -248,9 +248,26 @@ defmodule OmnigateControl.Admin do
 
   defp config_view(config) do
     media = config.media
+    reports = OmnigateControl.KeyPresence.summary()
 
     %{
-      upstreams: Enum.map(config.upstreams, &%{name: &1.name, kind: &1.kind, host: host(&1.base_url)}),
+      upstreams:
+        Enum.map(config.upstreams, fn u ->
+          %{
+            name: u.name,
+            kind: u.kind,
+            host: host(u.base_url),
+            # Where its key is read (the data plane's environment), and
+            # whether the data planes have it: names only, never a value.
+            api_key_env: u.api_key_env,
+            key: OmnigateControl.KeyPresence.state(u.api_key_env, reports),
+            v1_path: Map.get(u, :v1_path),
+            timeout_ms: Map.get(u, :timeout_ms, 0),
+            attested: is_map(Map.get(u, :attestation)),
+            unwatermarked: Map.get(u, :unwatermarked, false),
+            privacy_store_flag: Map.get(u, :privacy_store_flag)
+          }
+        end),
       routes:
         Enum.map(config.routes, fn r ->
           %{
@@ -262,7 +279,17 @@ defmodule OmnigateControl.Admin do
         end),
       media: %{
         public_base_url: media.public_base_url,
-        upstreams: Enum.map(media.upstreams, &%{name: &1.name, kind: &1.kind, host: host(&1.base_url)}),
+        # A media provider's key is read by this process when a job runs.
+        upstreams:
+          Enum.map(media.upstreams, fn u ->
+            %{
+              name: u.name,
+              kind: u.kind,
+              host: host(u.base_url),
+              api_key_env: u.api_key_env,
+              key: %{state: if(System.get_env(u.api_key_env || "") in [nil, ""], do: "missing", else: "set")}
+            }
+          end),
         routes:
           Enum.map(media.routes, fn r ->
             %{model: r.model, cache_ttl_s: r.cache_ttl_s, targets: Enum.map(r.targets, &%{upstream: &1.upstream, model: &1.model})}

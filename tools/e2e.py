@@ -324,6 +324,9 @@ def text_config():
             # `attestation_report` in tools/mock_upstream.py).
             {"name": "mock-attested", "kind": "openai", "base_url": "http://127.0.0.1:9002", "api_key_env": "MOCK_API_KEY",
              "attestation": {"provider": "near", "gpu": "skip", "max_age_s": 60}},
+            # Its key variable is set in no process: the data planes report it
+            # missing, and the dashboard says so. No route uses it.
+            {"name": "mock-nokey", "kind": "openai", "base_url": "http://127.0.0.1:9002", "api_key_env": "OMNIGATE_E2E_UNSET_KEY"},
         ],
         "routes": [
             {"model": "chat", "targets": [dict(upstream="mock-flaky", model="flaky-1", **price),
@@ -1173,6 +1176,22 @@ def text_checks(stack):
     check("model list shows the routes", status == 200 and {"chat", "claude"} <= {m["id"] for m in body.get("data", [])}, body)
     status, _, body = chat("no-such-model")
     check("unknown model is a 404", status == 404, body)
+
+    def upstream_keys():
+        _, _, o = jcall("GET", CONTROL + "/admin/overview", key=ADMIN_TOKEN)
+        rows = {u["name"]: u for u in (o.get("config") or {}).get("upstreams", [])}
+        return rows if rows.get("mock-nokey", {}).get("key", {}).get("state") == "missing" else None
+
+    rows = wait_until(upstream_keys, 15, 0.3) or {}
+    nokey, ok = rows.get("mock-nokey", {}), rows.get("mock-ok", {})
+    check("a provider key variable no data plane has is reported missing, by name",
+          nokey.get("api_key_env") == "OMNIGATE_E2E_UNSET_KEY" and nokey.get("key", {}).get("missing_on", 0) >= 1, nokey)
+    check("... and one every data plane has is reported set; its value appears nowhere",
+          ok.get("key", {}).get("state") == "set" and "mock-secret" not in json.dumps(rows), ok)
+    _, headers, _ = control_raw("POST", "/login", form={"password": ADMIN_TOKEN})
+    status, _, page = control_raw("GET", "/", {"cookie": headers.get("set-cookie", "").split(";")[0]})
+    check("the dashboard names the missing variable above its tables",
+          status == 200 and "Not set in the data plane's environment: OMNIGATE_E2E_UNSET_KEY" in str(page) and "mock-secret" not in str(page), status)
 
     main_calls = 0  # metered calls made with KEY_MAIN, to reconcile against the ledger
 

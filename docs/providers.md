@@ -20,8 +20,8 @@ two commits, on the client and the reader they replaced. The check with
 invalid keys changes no status below. It covers no successful request, and
 the fal adapter is still not verified.
 
-- [Text providers](#text-providers): OpenAI, Anthropic, Gemini, xAI, other
-  OpenAI-compatible services
+- [Text providers](#text-providers): OpenAI, Anthropic, Gemini, xAI, NEAR
+  AI Cloud, uncensored models, other OpenAI-compatible services
 - [Media providers](#media-providers): Replicate, fal, OpenAI images,
   ElevenLabs, Gemini image and speech, Gemini video, xAI video, Sume
 - [Not reachable](#not-reachable)
@@ -240,7 +240,9 @@ request goes there. All of it: [Attested upstreams](attestation.md).
 ```
 
 - Use canonical model ids, as `GET https://cloud-api.near.ai/v1/models`
-  lists them (public). The models NEAR serves itself are `"owned_by":
+  lists them (public). Among them, on 29 November 2026, two abliterated
+  models, both verified then by the gateway: see
+  [Uncensored models](#uncensored-models). The models NEAR serves itself are `"owned_by":
   "nearai"`; only those have an attestation. A relayed model on this
   upstream (`openai/gpt-5`, say) is never used; put it on a second upstream
   entry without `attestation` if you want it.
@@ -259,6 +261,62 @@ calls, the Responses API and metering against NEAR's own bill are untested
 beyond what any OpenAI-compatible upstream shares. The models are
 reasoning models: an answer can take tens of seconds, and a small
 `max_tokens` can be used up before any text is written.
+
+### Uncensored models
+
+Six providers that serve abliterated or uncensored open-weight models
+(DeepSeek V4.1 Flash, GLM 5.3, Qwen3.8, Gemma 4) over the OpenAI protocol.
+Each is an ordinary `openai` upstream; `config/omnigate.uncensored.json`
+holds all six, with routes per model family and the providers' list prices
+of 29 November 2026. They were picked from 26 such services because their
+own pages say they run the models or their attestation can be checked, or
+because their terms allow serving others through a gateway.
+
+| Upstream | `base_url` | `v1_path` | Key variable | What it adds |
+|---|---|---|---|---|
+| NEAR AI Cloud | `https://cloud-api.near.ai` | | `NEAR_AI_API_KEY` | Two abliterated models in its own TDX machines, verified by the gateway: `deepseek-ai/DeepSeek-V4.1-Flash-1017-abliterated`, `Qwen/Qwen3.8-27B-abliterated`. See [NEAR AI Cloud](#near-ai-cloud-attested). |
+| Phala | `https://inference.phala.com` | | `PHALA_API_KEY` | Four uncensored models it serves itself in confidential machines (`phala/...-uncensored`). Its attestation is not verified by the gateway (below). |
+| Lebrel | `https://attested.lebrel.ai` | | `LEBREL_API_KEY` | One model, `lebrel/deepseek-v4.1-flash-uncensored`, with TDX attestation and a signed receipt per answer of its own. Not verified by the gateway. |
+| NanoGPT | `https://nano-gpt.com` | `/api/v1` | `NANOGPT_API_KEY` | A large catalog, about 45 uncensored ids; an aggregator. |
+| Unlid | `https://api.unlid.ai` | | `UNLID_API_KEY` | The lowest prices; names the weights behind each id where it knows them. Hosts not named. |
+| Silk Compute | `https://api.silkcompute.com` | | `SILK_API_KEY` | DeepSeek, GLM, Kimi and Hy4 uncensored, 1M context. New; no company named. |
+
+The routes in that file:
+
+| Route | Targets, in order |
+|---|---|
+| `uncensored-private` | NEAR AI Cloud's abliterated DeepSeek V4.1 Flash, attested |
+| `uncensored-qwen-private` | NEAR AI Cloud's abliterated Qwen3.8 27B, attested |
+| `uncensored` | DeepSeek V4.1 Flash, cheapest first: Unlid, Silk Compute, Phala, NanoGPT, Lebrel |
+| `uncensored-glm` | GLM 5.3: NanoGPT, Phala, Silk Compute |
+| `uncensored-glm-flash` | GLM 5.3 Flash: Unlid, NanoGPT |
+| `uncensored-qwen`, `uncensored-gemma` | Phala's Qwen3.8 27B and Gemma 4 26B |
+
+- **Put first the providers you hold a key for.** A provider's `401` is not
+  a reason to fail over ([API](api.md#when-every-target-fails)): a route
+  whose first target has no key answers that `401` and tries nothing else.
+  Delete the targets you have no key for.
+- **Only NEAR AI Cloud's targets are attested here.** Phala and Lebrel run
+  their models in confidential machines too and publish attestation, but
+  in schemes of their own that the gateway does not verify (Phala's
+  current one is a gateway report with Ed25519 receipts over the request
+  and response hashes, not NEAR's per-model reports). A request marked
+  `attested` never goes to them.
+- **Their terms decide what you may do.** NanoGPT, Unlid and Silk Compute
+  say outright that reselling through your own gateway is allowed; NEAR AI
+  Cloud allows serving users inside your own application but not reselling
+  access; Phala and Lebrel do not say. Read the provider's terms before you
+  let other people's keys reach it.
+- **What the providers say of logging is their claim,** except where an
+  attestation verifies the machine that answers.
+
+Status: **reached through the gateway, without keys**, on 29 November
+2026 (`tools/uncensored_live.py`): every one of the 14 targets got its
+provider's own `401` back through the gateway from the right upstream,
+which shows the base URLs and paths are right, and NEAR AI Cloud's two
+abliterated models were verified by the control plane. No completion has
+been made through any of them yet: with a provider's key in its variable,
+the same tool sends one short completion and expects an answer.
 
 ### Other OpenAI-compatible providers
 

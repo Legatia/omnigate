@@ -1,0 +1,99 @@
+{
+  "keys": [],
+  "upstreams": [
+    {
+      "name": "near-ai",
+      "kind": "openai",
+      "base_url": "https://cloud-api.near.ai",
+      "api_key_env": "NEAR_AI_API_KEY",
+      "attestation": {
+        "provider": "near",
+        "accepted_tcb": ["UpToDate"],
+        "gpu": "if_present",
+        "max_age_s": 900
+      }
+    },
+    {
+      "name": "phala",
+      "kind": "openai",
+      "base_url": "https://inference.phala.com",
+      "api_key_env": "PHALA_API_KEY"
+    },
+    {
+      "name": "lebrel",
+      "kind": "openai",
+      "base_url": "https://attested.lebrel.ai",
+      "api_key_env": "LEBREL_API_KEY"
+    },
+    {
+      "name": "nanogpt",
+      "kind": "openai",
+      "base_url": "https://nano-gpt.com",
+      "v1_path": "/api/v1",
+      "api_key_env": "NANOGPT_API_KEY"
+    },
+    {
+      "name": "unlid",
+      "kind": "openai",
+      "base_url": "https://api.unlid.ai",
+      "api_key_env": "UNLID_API_KEY"
+    },
+    {
+      "name": "silk",
+      "kind": "openai",
+      "base_url": "https://api.silkcompute.com",
+      "api_key_env": "SILK_API_KEY"
+    }
+  ],
+  "routes": [
+    {
+      "model": "uncensored-private",
+      "targets": [
+        { "upstream": "near-ai", "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017-abliterated", "price_in_per_mtok": 0.30, "price_cached_in_per_mtok": 0.006, "price_out_per_mtok": 1.20 }
+      ]
+    },
+    {
+      "model": "uncensored-qwen-private",
+      "targets": [
+        { "upstream": "near-ai", "model": "Qwen/Qwen3.8-27B-abliterated", "price_in_per_mtok": 0.04, "price_cached_in_per_mtok": 0.018, "price_out_per_mtok": 1.35 }
+      ]
+    },
+    {
+      "model": "uncensored",
+      "targets": [
+        { "upstream": "unlid", "model": "deepseek-v4.1-flash-abliterated", "price_in_per_mtok": 0.13, "price_cached_in_per_mtok": 0.02, "price_out_per_mtok": 0.48 },
+        { "upstream": "silk", "model": "deepseek-v4.1-flash-1017-uncensored", "price_in_per_mtok": 0.24, "price_cached_in_per_mtok": 0.032, "price_out_per_mtok": 0.90 },
+        { "upstream": "phala", "model": "phala/deepseek-v4.1-flash-1017-uncensored", "price_in_per_mtok": 0.30, "price_cached_in_per_mtok": 0.006, "price_out_per_mtok": 1.20 },
+        { "upstream": "nanogpt", "model": "deepseek/deepseek-v4.1-flash-1017-uncensored", "price_in_per_mtok": 0.33, "price_cached_in_per_mtok": 0.011, "price_out_per_mtok": 1.32 },
+        { "upstream": "lebrel", "model": "lebrel/deepseek-v4.1-flash-uncensored", "price_in_per_mtok": 0.33, "price_out_per_mtok": 1.32 }
+      ]
+    },
+    {
+      "model": "uncensored-glm",
+      "targets": [
+        { "upstream": "nanogpt", "model": "z-ai/glm-5.3-uncensored", "price_in_per_mtok": 0.55, "price_cached_in_per_mtok": 0.30, "price_out_per_mtok": 1.40 },
+        { "upstream": "phala", "model": "phala/glm-5.3-uncensored", "price_in_per_mtok": 1.40, "price_cached_in_per_mtok": 0.26, "price_out_per_mtok": 4.40 },
+        { "upstream": "silk", "model": "glm-5.3-uncensored", "price_in_per_mtok": 2.00, "price_cached_in_per_mtok": 0.30, "price_out_per_mtok": 4.00 }
+      ]
+    },
+    {
+      "model": "uncensored-glm-flash",
+      "targets": [
+        { "upstream": "unlid", "model": "glm-5.3-flash-uncensored", "price_in_per_mtok": 0.24, "price_cached_in_per_mtok": 0.084, "price_out_per_mtok": 0.96 },
+        { "upstream": "nanogpt", "model": "z-ai/glm-5.3-flash-uncensored", "price_in_per_mtok": 0.20, "price_cached_in_per_mtok": 0.07, "price_out_per_mtok": 0.80 }
+      ]
+    },
+    {
+      "model": "uncensored-qwen",
+      "targets": [
+        { "upstream": "phala", "model": "phala/qwen3.8-27b-uncensored", "price_in_per_mtok": 0.30, "price_cached_in_per_mtok": 0.05, "price_out_per_mtok": 1.50 }
+      ]
+    },
+    {
+      "model": "uncensored-gemma",
+      "targets": [
+        { "upstream": "phala", "model": "phala/gemma-4-26b-a4b-uncensored", "price_in_per_mtok": 0.15, "price_cached_in_per_mtok": 0.05, "price_out_per_mtok": 0.70 }
+      ]
+    }
+  ]
+}

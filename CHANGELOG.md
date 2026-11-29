@@ -18,6 +18,50 @@ only met a mock, is tracked in the README's
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-11-29
+
+The gateway says which provider keys are missing, the files a user fills
+in carry every provider's key variable, six providers of uncensored models
+come as a ready config, and the first request after a quiet spell no
+longer fails. Nothing changes on disk and no configuration is needed
+([docs/upgrading.md](docs/upgrading.md#140)).
+
+### Added
+
+- **Which provider keys are missing, said.** A key variable that was not
+  set was sent as an empty key, the provider answered 401, and nothing
+  said why; a 401 does not fail over, so the route was dead. Each data
+  plane now works out which of the key variables the config names it
+  lacks, logs them when that changes, and sends the names with every
+  config poll (`x-omnigate-instance`, `x-omnigate-keys-missing`); only
+  names, never a value. The dashboard's Configuration section has a Key
+  column (set, missing, missing on m of n, not reported) and a line above
+  the tables naming each missing variable and the process that needs it;
+  media keys are checked in the control plane's own environment.
+  `GET /admin/overview` carries the same, and each text upstream's options
+  (`v1_path`, `timeout_ms`, `attested`, `unwatermarked`,
+  `privacy_store_flag`). See
+  [docs/operations.md](docs/operations.md#if-a-provider-key-is-missing).
+- **Six providers of uncensored models** in
+  `config/omnigate.uncensored.json`: NEAR AI Cloud (its two abliterated
+  models, attested), Phala, Lebrel, NanoGPT, Unlid and Silk Compute, with
+  routes per model family and the providers' list prices of 29 November
+  2026. `tools/uncensored_live.py` sends each target one short completion,
+  or, without a key, expects the provider's own 401 through the gateway.
+  See [docs/providers.md](docs/providers.md#uncensored-models).
+- `config/omnigate.example.json` has xAI text (verified, but missing).
+
+### Changed
+
+- **The Docker quickstart carries every provider's key variable**: its
+  `compose.yaml` and `.env.example` passed only OpenAI's and Anthropic's.
+  Text keys go to the data plane, media keys (and NEAR AI Cloud's, for
+  receipts) to the control plane. `.env.dataplane.example` and
+  `.env.control.example` list the same names.
+- `GET /admin/overview` names the variable each provider key is read from
+  (`api_key_env`); it never named them before. Their values are never
+  shown.
+
 ### Fixed
 
 - **The first request after a quiet spell no longer fails with a 502.**

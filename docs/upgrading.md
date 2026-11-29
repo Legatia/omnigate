@@ -41,6 +41,7 @@ Contents:
 - [1.2.0](#120)
 - [1.3.0](#130)
 - [1.3.1](#131)
+- [1.4.0](#140)
 - [Tested upgrades](#tested-upgrades)
 - [Going back](#going-back)
 - [Coming from older commits](#coming-from-older-commits)
@@ -958,3 +959,21 @@ The ledger needs no manual migration from any commit: a plain
 is, and a version 1 snapshot is converted at the first start. The job log
 is read by newer code whatever wrote it; the reverse does not hold (older
 code cannot read the patch lines and input files that newer code writes).
+
+## 1.4.0
+
+Released 29 November 2026. Nothing changes on disk. Between the two
+processes there is one addition: a data plane's config poll carries two
+headers, `x-omnigate-instance` and `x-omnigate-keys-missing`.
+
+| What | Before | After |
+|---|---|---|
+| A provider key variable that is not set | Sent as an empty key; nothing said so. | The same request, but the data plane logs the missing names when they change, and the dashboard and `GET /admin/overview` show each upstream's key as set, missing or not reported ([Operations](operations.md#if-a-provider-key-is-missing)). |
+| `GET /admin/overview`, `config` | Upstreams: `name`, `kind`, `host`. | Also `api_key_env` and `key` for every upstream, and `v1_path`, `timeout_ms`, `attested`, `unwatermarked` and `privacy_store_flag` for text upstreams. A script that refused unknown fields there sees the new ones. |
+| The first request to a provider after a quiet spell | Could fail with 502 (`HttpConnectionClosing`) when the provider had closed the idle connection. | The gateway closes its idle connections to that provider before its retry. |
+| The Docker quickstart | Passed only `OPENAI_API_KEY` and `ANTHROPIC_API_KEY`. | Passes every provider's variable; copy the new `compose.yaml` and add the names you use to `.env`. |
+
+**Mixed versions.** A 1.3.1 data plane with a 1.4.0 control plane sends no
+report: its keys show as "not reported". A 1.4.0 data plane with a 1.3.1
+control plane sends the two headers, which that control plane ignores.
+Upgrade either first.

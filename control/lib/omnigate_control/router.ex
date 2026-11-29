@@ -176,6 +176,14 @@ defmodule OmnigateControl.Router do
   # read, and "nothing spent" would unblock every key. Answer "not now"
   # instead: a data plane keeps the config it has until it gets a new one.
   get "/internal/config" do
+    # With the poll, a data plane says which provider keys it lacks
+    # (`OmnigateControl.KeyPresence`). A report that makes no sense is
+    # ignored: the config is answered all the same.
+    with [instance] <- get_req_header(conn, "x-omnigate-instance"),
+         [missing] <- get_req_header(conn, "x-omnigate-keys-missing") do
+      OmnigateControl.KeyPresence.report(instance, missing)
+    end
+
     if Ledger.ready?() do
       send_json(conn, 200, snapshot())
     else

@@ -20,6 +20,17 @@ services:
       OMNIGATE_INTERNAL_TOKEN: ${OMNIGATE_INTERNAL_TOKEN:?put a random token in .env}
       OMNIGATE_ADMIN_TOKEN: ${OMNIGATE_ADMIN_TOKEN:?put a random token in .env}
       OMNIGATE_GATEWAY_URL: http://dataplane:8080
+      # The keys of the media providers omnigate.json names (images, speech,
+      # video: they are read by this process), and NEAR AI Cloud's for its
+      # receipts. Empty ones are fine; the dashboard says which are missing.
+      REPLICATE_API_TOKEN: ${REPLICATE_API_TOKEN:-}
+      FAL_KEY: ${FAL_KEY:-}
+      ELEVENLABS_API_KEY: ${ELEVENLABS_API_KEY:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      XAI_API_KEY: ${XAI_API_KEY:-}
+      SUME_API_KEY: ${SUME_API_KEY:-}
+      NEAR_AI_API_KEY: ${NEAR_AI_API_KEY:-}
     ports:
       - "127.0.0.1:4000:4000"
     volumes:
@@ -33,8 +44,18 @@ services:
     environment:
       OMNIGATE_INTERNAL_TOKEN: ${OMNIGATE_INTERNAL_TOKEN:?put a random token in .env}
       # The keys of the text providers omnigate.json names (api_key_env).
+      # Empty ones are fine; the dashboard says which are missing. A provider
+      # not listed here: add a line like these, and the variable to .env.
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      XAI_API_KEY: ${XAI_API_KEY:-}
+      NEAR_AI_API_KEY: ${NEAR_AI_API_KEY:-}
+      PHALA_API_KEY: ${PHALA_API_KEY:-}
+      LEBREL_API_KEY: ${LEBREL_API_KEY:-}
+      NANOGPT_API_KEY: ${NANOGPT_API_KEY:-}
+      UNLID_API_KEY: ${UNLID_API_KEY:-}
+      SILK_API_KEY: ${SILK_API_KEY:-}
     ports:
       - "127.0.0.1:8080:8080"
     volumes:

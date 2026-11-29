@@ -392,9 +392,14 @@ defmodule OmnigateControl.Dashboard do
   defp config(c) do
     [
       ~s(<section id="config" aria-labelledby="h-config"><h2 id="h-config">Configuration</h2>),
-      ~s(<p class="muted">Read from the config file, which is reloaded when it changes. Secrets are never shown.</p><div class="grid">),
+      ~s(<p class="muted">Read from the config file, which is reloaded when it changes. Secrets are never shown: the Key column names the variable that holds each provider's key, and says whether it is set.</p>),
+      missing_keys(c),
+      ~s(<div class="grid">),
       ~s(<div class="panel"><h3>Text upstreams</h3>),
-      kv_table(["Name", "Protocol", "Host"], Enum.map(c.upstreams, &[&1.name, &1.kind, &1.host])),
+      rich_table(
+        ["Name", "Protocol", "Host", "Key", "Options"],
+        Enum.map(c.upstreams, &[h(&1.name), h(&1.kind), h(&1.host), key_cell(&1), h(options(&1))])
+      ),
       ~s(</div>),
       ~s(<div class="panel"><h3>Text routes</h3>),
       kv_table(
@@ -402,7 +407,7 @@ defmodule OmnigateControl.Dashboard do
         Enum.map(c.routes, &[&1.model, &1.strategy, if(&1.cache_ttl_s > 0, do: "#{&1.cache_ttl_s} s", else: "off"), targets(&1.targets, &1.strategy)])
       ),
       ~s(</div><div class="panel"><h3>Media upstreams</h3>),
-      kv_table(["Name", "Kind", "Host"], Enum.map(c.media.upstreams, &[&1.name, &1.kind, &1.host])),
+      rich_table(["Name", "Kind", "Host", "Key"], Enum.map(c.media.upstreams, &[h(&1.name), h(&1.kind), h(&1.host), key_cell(&1)])),
       ~s(</div><div class="panel"><h3>Media routes</h3>),
       kv_table(
         ["Model", "Cache", "Targets"],
@@ -420,6 +425,80 @@ defmodule OmnigateControl.Dashboard do
         ["Attestation receipts kept", days(Map.get(c.retention, :receipts_days, 30))]
       ]),
       ~s(</div></div></section>)
+    ]
+  end
+
+  # Above the tables, when a provider's key is missing somewhere: which,
+  # where it has to go, and what happens until it is there.
+  defp missing_keys(c) do
+    text = for u <- c.upstreams, Map.get(u, :key, %{})[:state] == "missing", uniq: true, do: u.api_key_env
+    media = for u <- c.media.upstreams, Map.get(u, :key, %{})[:state] == "missing", uniq: true, do: u.api_key_env
+
+    [
+      if(text != [],
+        do: [
+          ~s(<p class="note bad">),
+          pill("key missing", "bad"),
+          " Not set in the data plane's environment: ",
+          h(Enum.join(text, ", ")),
+          ". Requests to those upstreams go without a key, and the provider refuses them (a 401 does not fail over to the route's next target). Set the variable for the data plane and restart it.</p>"
+        ],
+        else: ""
+      ),
+      if(media != [],
+        do: [
+          ~s(<p class="note bad">),
+          pill("key missing", "bad"),
+          " Not set in the control plane's environment: ",
+          h(Enum.join(media, ", ")),
+          ". Jobs for those media upstreams fail. Set the variable for the control plane and restart it.</p>"
+        ],
+        else: ""
+      )
+    ]
+  end
+
+  defp key_cell(%{api_key_env: name, key: key}) do
+    [h(name), " ", key_pill(key)]
+  end
+
+  defp key_cell(_), do: ""
+
+  defp key_pill(%{state: "set"}), do: pill("set", "ok")
+  defp key_pill(%{state: "missing", missing_on: m, data_planes: n}) when n > 1, do: pill("missing on #{m} of #{n}", "bad")
+  defp key_pill(%{state: "missing"}), do: pill("missing", "bad")
+  defp key_pill(_), do: pill("not reported", "off")
+
+  # What a text upstream has beyond the defaults, in a few words.
+  defp options(u) do
+    [
+      if(Map.get(u, :v1_path), do: "path #{if u.v1_path == "", do: "/", else: u.v1_path}"),
+      if(Map.get(u, :timeout_ms, 0) > 0, do: "timeout #{u.timeout_ms} ms"),
+      if(Map.get(u, :attested), do: "attested"),
+      if(Map.get(u, :unwatermarked), do: "unwatermarked"),
+      case Map.get(u, :privacy_store_flag) do
+        true -> "store:false sent"
+        false -> "store:false not sent"
+        _ -> nil
+      end
+    ]
+    |> Enum.reject(&is_nil/1)
+    |> case do
+      [] -> "—"
+      words -> Enum.join(words, ", ")
+    end
+  end
+
+  # A table whose cells are already HTML (each escaped by its maker).
+  defp rich_table(_heads, []), do: ~s(<p class="muted">None configured.</p>)
+
+  defp rich_table(heads, rows) do
+    [
+      ~s(<div class="scroll"><table><thead><tr>),
+      Enum.map(heads, &[~s(<th>), &1, ~s(</th>)]),
+      ~s(</tr></thead><tbody>),
+      Enum.map(rows, fn row -> [~s(<tr>), Enum.map(row, &[~s(<td>), &1, ~s(</td>)]), ~s(</tr>)] end),
+      ~s(</tbody></table></div>)
     ]
   end
 
@@ -522,6 +601,7 @@ defmodule OmnigateControl.Dashboard do
     .right{margin-left:auto;display:flex;align-items:center;gap:12px}.right form{margin:0}
     main{max-width:1240px;margin:0 auto;padding:8px 24px 48px}
     section{margin-top:28px}h2{font-size:18px;margin:0 0 12px}h3{font-size:14px;margin:0 0 10px}
+    .note.bad{color:var(--bad);background:var(--bad-bg);padding:8px 12px;border-radius:8px}
     .muted{color:var(--muted)}.mono{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:12.5px}.small-text{font-size:12px}
     .cards{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:12px}
     .card,.panel,.secret{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:14px 16px}

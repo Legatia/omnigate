@@ -176,6 +176,11 @@ pub const App = struct {
     limit_sync_ms: i64,
     /// This process, to the control plane (limitsync.zig).
     instance: limitsync.Instance,
+    /// The provider key variables the current config names that are not set
+    /// here (keycheck.zig), as reported to the control plane; touched only by
+    /// the config sync. `keys_missing_known` is false until it was worked out.
+    keys_missing: std.ArrayList(u8) = .empty,
+    keys_missing_known: bool = false,
     upstream_timeout_ms: u32,
     client_timeout_ms: u32,
     stream_idle_timeout_ms: u32,
@@ -507,6 +512,7 @@ pub fn main(init: std.process.Init) !void {
         .config_cache_path = config_cache_path,
         .started_unix_s = @divTrunc(Io.Timestamp.now(io, .real).toMilliseconds(), 1000),
     };
+    defer app.keys_missing.deinit(gpa);
 
     // The first sync waits less than the later ones: the port opens only
     // after it, and the poll loop asks again a moment later anyway. With
@@ -625,6 +631,7 @@ test {
     _ = counters;
     _ = limitsync;
     _ = @import("headers.zig");
+    _ = @import("keycheck.zig");
     _ = @import("guard.zig");
     _ = @import("framing.zig");
     _ = @import("jsonscan.zig");

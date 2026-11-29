@@ -148,9 +148,11 @@ address. A summary line for repeated failed sign-ins is listed like any
 other entry, with its `repeats` count under the outcome ("418 more").
 
 **Configuration.** A read-only view of what the config file says: text
-upstreams (name, protocol, host), text routes (strategy, cache time,
+upstreams (name, protocol, host, the variable its key is read from and
+whether the data planes have it, and its options: path, timeout,
+attested, unwatermarked, `store` flag), text routes (strategy, cache time,
 targets), media upstreams and routes, output storage, and retention.
-Upstreams are shown by host only; keys, hashes and secrets never appear.
+Upstreams are shown by host only; keys, hashes and secrets never appear. The name of the variable each provider key is read from is shown, with whether it is set, never its value.
 Routes, upstreams and everything under `media` are still changed by editing
 the config file.
 
@@ -645,7 +647,7 @@ All on the control plane's port, all behind the admin token or a session.
 | `rejected` | Up to 50 `{key, reason, count}` series of refused requests, largest first. |
 | `redactions` | Up to 50 `{key, class, count}` series: values [privacy mode](privacy.md#redaction) replaced before a provider saw them. Counts only. |
 | `audit` | The 10 newest audit entries. |
-| `config` | The read-only configuration view: upstreams by host, routes, media, storage, retention (`jobs_days`, `ledger_ids_days`, `ledger_days`, `delete_bucket_objects`, `private_outputs_hours`). |
+| `config` | The read-only configuration view: upstreams by host, with each one's `api_key_env` and `key` state ([If a provider key is missing](operations.md#if-a-provider-key-is-missing)) and, for text upstreams, `v1_path`, `timeout_ms`, `attested`, `unwatermarked` and `privacy_store_flag`; routes, media, storage, retention (`jobs_days`, `ledger_ids_days`, `ledger_days`, `delete_bucket_objects`, `private_outputs_hours`). The names of key variables are shown; their values never are. |
 
 It is the dashboard's own feed rather than a versioned interface: expect its
 shape to follow the dashboard.

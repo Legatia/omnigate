@@ -38,6 +38,7 @@ exercised against a mock, or not at all, the page says so.
 - [`config/omnigate.dev.json`](../config/omnigate.dev.json): the config the quickstart uses, with mock providers.
 - [`config/omnigate.example.json`](../config/omnigate.example.json): a template for real providers.
 - [`config/omnigate.near.json`](../config/omnigate.near.json): NEAR AI Cloud as an attested upstream, with a relayed model and an unattested route to compare; used by `tools/near_live.py`.
+- [`config/omnigate.uncensored.json`](../config/omnigate.uncensored.json): six providers of uncensored models, NEAR AI Cloud's attested among them, with routes per model family; see [Providers](providers.md#uncensored-models).
 - [`config/omnigate.payments.json`](../config/omnigate.payments.json): prepaid credit with a bonus rate, and payments through NEAR Intents; used by `tools/near_intents_live.py --serve`.
 - [`CONTRIBUTING.md`](../CONTRIBUTING.md): building, tests, code layout.
 - [`SECURITY.md`](../SECURITY.md): reporting a vulnerability, security model, known limits, past advisories.

@@ -1095,6 +1095,39 @@ proxy as well ([Deployment](deployment.md#testing-the-compose-file)).
 
 ## Troubleshooting
 
+### If a provider key is missing
+
+A provider's key is read from the environment variable its upstream's
+`api_key_env` names: text providers' from the **data plane's**
+environment, media providers' from the **control plane's**. A variable
+that is not set, or is empty, is not an error at start: a text request is
+then sent without a key and the provider answers `401`, which is not a
+reason to try the route's next target; a media job fails with
+`missing_api_key_env:<VAR>`. So the gateway says it in three places:
+
+- **The dashboard**, under Configuration: each upstream's Key column names
+  the variable and says `set`, `missing` (for several data planes, `missing
+  on 1 of 3`), or `not reported`; above the tables, a line lists every
+  missing variable and which process needs it. `not reported` means no data
+  plane has said yet: none has polled since the control plane started, or
+  the data planes are older than this report.
+- **`GET /admin/overview`**: `config.upstreams[].api_key_env` and
+  `config.upstreams[].key` (`{"state": "set" | "missing" | "not reported",
+  "missing_on": m, "data_planes": n}`), and the same for
+  `config.media.upstreams[]` (`set` or `missing`, from the control plane's
+  own environment).
+- **The data plane's log**, when the set of missing names changes: `provider
+  key variables not set in this process: XAI_API_KEY. Requests to their
+  upstreams are sent without a key, and the providers refuse them.`
+
+Each data plane sends the names it lacks with every config poll (the
+headers `x-omnigate-instance` and `x-omnigate-keys-missing`); only names
+travel, never a value. A data plane not heard from for a minute no longer
+counts. Set the variable and restart the process that needs it: an
+environment is read when a process starts.
+
+### By error code
+
 By the reason in the gateway's answer, which is always `error.code`,
 whichever of the two processes raised the error (see
 [API](api.md#errors); until commit 10bc009 the control plane put it in
@@ -1175,7 +1208,7 @@ Provider answers passed through (they carry `x-omnigate-upstream`):
 
 | Symptom | Likely cause |
 |---|---|
-| 401 or 403 in the provider's own error format | The provider key is missing or wrong in the **data plane's** environment. An unset `api_key_env` variable is sent as an empty key. |
+| 401 or 403 in the provider's own error format | The provider key is missing or wrong in the **data plane's** environment. An unset `api_key_env` variable is sent as an empty key; the dashboard shows which ([If a provider key is missing](#if-a-provider-key-is-missing)). |
 | 400 naming a parameter | The provider refused the request as sent. In the provider's own protocol the gateway does not alter requests. |
 | 404 from the provider | The target's `model` is not a model id the provider knows, or `base_url` / `v1_path` is wrong. |
 

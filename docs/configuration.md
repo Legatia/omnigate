@@ -335,8 +335,8 @@ plane (apart from the route names, which data planes list in
 | Field | Type | Default | Meaning |
 |---|---|---|---|
 | `name` | string | required | Referenced by media route targets. |
-| `kind` | string | required | One of `replicate`, `fal`, `openai_images`, `elevenlabs`, `gemini`, `gemini_interactions`, `xai_video`, `sume`. See [Providers](providers.md#media-providers). |
-| `base_url` | string | required, except for `sume` | Provider API base, for example `https://api.replicate.com`. A trailing slash is ignored. For kind `sume` it defaults to `https://api.sume.com`. |
+| `kind` | string | required | One of `replicate`, `fal`, `openai_images`, `elevenlabs`, `gemini`, `gemini_interactions`, `xai_video`, `sume`, `monid`. See [Providers](providers.md#media-providers). |
+| `base_url` | string | required, except for `sume` and `monid` | Provider API base, for example `https://api.replicate.com`. A trailing slash is ignored. For kind `sume` it defaults to `https://api.sume.com`, for `monid` to `https://api.monid.ai`. |
 | `api_key_env` | string | required | Environment variable, read by the **control plane**, holding the provider key. |
 
 An unknown `kind`, or a key variable that is not set, does not stop the file
@@ -361,8 +361,11 @@ Each target has `upstream`, `model` (the provider's model id), an optional
 on any other kind), on an `elevenlabs` upstream an optional `api`
 (`"speech"`, `"sound"`, `"music"`, `"image"` or `"video"`: which
 [ElevenLabs product](providers.md#elevenlabs) the model belongs to; speech
-when it is left out; refused on any other kind), and, for per-second
-prices, three optional settings:
+when it is left out; refused on any other kind), on a `monid` upstream an
+optional `max_cost_usd` (a number of US dollars above 0, sent as the run's
+`maxCost`: Monid refuses a run whose estimated cost is higher before it
+starts; refused on any other kind), and, for per-second prices, three
+optional settings:
 
 | Target field | Type | Default | Meaning |
 |---|---|---|---|

@@ -234,7 +234,8 @@ defmodule OmnigateControl.Jobs.Runner do
           timeout_ms: route.timeout_s * 1000,
           max_inline_bytes: inline_cap(),
           router: Map.get(target, :router),
-          api: Map.get(target, :api)
+          api: Map.get(target, :api),
+          max_cost_usd: Map.get(target, :max_cost_usd)
         }
 
         {:ok, %{upstream: upstream, adapter: adapter, ctx: ctx}}

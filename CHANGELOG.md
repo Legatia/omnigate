@@ -18,6 +18,15 @@ only met a mock, is tracked in the README's
 
 ## [Unreleased]
 
+### Added
+
+- Media provider kind `monid`: Monid's run API, one key and one balance
+  for many providers' endpoints (Seedance, Kling, Wan, MiniMax and more).
+  A target's model is Monid's `"<provider>#<endpoint>"`; an optional
+  `max_cost_usd` is sent as the run's `maxCost`; submits carry an
+  idempotency key; cancel stops the run. Mock only so far
+  ([docs/providers.md](docs/providers.md#monid)).
+
 ## [1.4.0] - 2026-11-29
 
 The gateway says which provider keys are missing, the files a user fills

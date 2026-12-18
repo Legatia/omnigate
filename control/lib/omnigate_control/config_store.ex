@@ -441,7 +441,7 @@ defmodule OmnigateControl.ConfigStore do
 
   # Media (async job) config. Never sent to data planes.
   defp normalize_media(m) do
-    m |> build_media() |> check_apis!() |> check_per_second_prices!() |> check_routers!()
+    m |> build_media() |> check_apis!() |> check_per_second_prices!() |> check_routers!() |> check_max_costs!()
   end
 
   # A per-second price needs seconds to multiply. Video providers take them
@@ -487,6 +487,30 @@ defmodule OmnigateControl.ConfigStore do
                 "media route #{inspect(route.model)}: \"api\" is a setting of elevenlabs targets; the target on #{inspect(target.upstream)} is #{kind}"
 
         _ ->
+          :ok
+      end
+    end
+
+    media
+  end
+
+  # Monid refuses a run whose estimated cost is above the target's
+  # "max_cost_usd" (sent as the run's maxCost). No other kind has the setting.
+  defp check_max_costs!(media) do
+    kinds = Map.new(media.upstreams, &{&1.name, &1.kind})
+
+    for route <- media.routes, target <- route.targets, Map.has_key?(target, :max_cost_usd) do
+      max = target.max_cost_usd
+
+      cond do
+        kinds[target.upstream] != "monid" ->
+          raise ArgumentError,
+                "media route #{inspect(route.model)}: \"max_cost_usd\" is a setting of monid targets; the target on #{inspect(target.upstream)} is #{kinds[target.upstream]}"
+
+        not (is_number(max) and max > 0 and max <= 100_000) ->
+          raise ArgumentError, "media route #{inspect(route.model)}: \"max_cost_usd\" is a number of US dollars above 0, got #{inspect(max)}"
+
+        true ->
           :ok
       end
     end
@@ -629,6 +653,7 @@ defmodule OmnigateControl.ConfigStore do
                 |> Map.merge(seconds!(t, r["model"]))
                 |> then(&if(Map.has_key?(t, "router"), do: Map.put(&1, :router, t["router"]), else: &1))
                 |> then(&if(Map.has_key?(t, "api"), do: Map.put(&1, :api, t["api"]), else: &1))
+                |> then(&if(Map.has_key?(t, "max_cost_usd"), do: Map.put(&1, :max_cost_usd, t["max_cost_usd"]), else: &1))
               end)
           }
         end),
@@ -650,6 +675,7 @@ defmodule OmnigateControl.ConfigStore do
 
   # Only a kind with one public endpoint has a default.
   defp default_base_url!(%{"kind" => "sume"}), do: OmnigateControl.Jobs.Adapters.Sume.default_base_url()
+  defp default_base_url!(%{"kind" => "monid"}), do: OmnigateControl.Jobs.Adapters.Monid.default_base_url()
   defp default_base_url!(u), do: Map.fetch!(u, "base_url")
 
   defp retry_schedule!(nil), do: @default_retry_schedule_ms

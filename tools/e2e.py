@@ -51,6 +51,7 @@ KEY_BUDGET = "og-e2e-budget"
 KEY_RPM = "og-e2e-rpm"
 KEY_OTHER = "og-e2e-other"
 KEY_SUME = "og-e2e-sume"
+KEY_MONID = "og-e2e-monid"
 KEY_ELEVEN = "og-e2e-eleven"
 KEY_LIMITED = "og-e2e-limited"
 # Privacy mode: everything on; redaction of two classes only; job outputs
@@ -298,6 +299,7 @@ def text_config():
             {"name": "rpm", "key": KEY_RPM, "rpm": 3},
             {"name": "other", "key": KEY_OTHER},
             {"name": "sume", "key": KEY_SUME},
+            {"name": "monid", "key": KEY_MONID},
             {"name": "eleven", "key": KEY_ELEVEN},
             # May use the "direct" route and nothing else.
             {"name": "limited", "key": KEY_LIMITED, "models": ["direct"]},
@@ -1411,11 +1413,11 @@ def text_checks(stack):
 # media jobs
 # --------------------------------------------------------------------------
 
-MEDIA_PORTS = [9101, 9102, 9103, 9104, 9105, 9106, 9107, 9108, 9109, 9110]
+MEDIA_PORTS = [9101, 9102, 9103, 9104, 9105, 9106, 9107, 9108, 9109, 9110, 9111]
 MEDIA_MOCK_ARGS = []
 MOCK = {name: f"http://127.0.0.1:{port}" for name, port in [
     ("replicate", 9101), ("replicate_broken", 9102), ("fal", 9103), ("openai_images", 9104),
-    ("elevenlabs", 9105), ("s3", 9106), ("webhooks", 9107), ("gemini", 9108), ("xai_video", 9109), ("sume", 9110)]}
+    ("elevenlabs", 9105), ("s3", 9106), ("webhooks", 9107), ("gemini", 9108), ("xai_video", 9109), ("sume", 9110), ("monid", 9111)]}
 TERMINAL = ("succeeded", "failed", "canceled")
 
 
@@ -2034,6 +2036,7 @@ def media_config(work, storage="local"):
             up("xai-video", "xai_video", MOCK["xai_video"]),
             up("gemini-interactions", "gemini_interactions", MOCK["gemini"]),
             up("sume", "sume", MOCK["sume"]),
+            up("monid", "monid", MOCK["monid"]),
         ],
         "routes": [
             {"model": "image", "targets": [
@@ -2061,6 +2064,13 @@ def media_config(work, storage="local"):
                     {"when": {"resolution": "720p", "generate_audio": False}, "per_second_usd": 0.08},
                     {"when": {"resolution": "720p", "generate_audio": True}, "per_second_usd": 0.10},
                     {"when": {"resolution": "720p", "generate_audio": None}, "per_second_usd": 0.10}]}}]},
+            # Monid: the model names Monid's endpoint; the video route falls
+            # over to fal, the other one has only Monid.
+            {"model": "monid-video", "timeout_s": 60, "targets": [
+                {"upstream": "monid", "model": "bytedance#/v1/video/seedance-2.5", "max_cost_usd": 2.0, "price": {"per_second_usd": 0.1}},
+                {"upstream": "fal", "model": "mock/video/text-to-video", "price": {"per_second_usd": 0.1}}]},
+            {"model": "monid-kling", "timeout_s": 60, "targets": [
+                {"upstream": "monid", "model": "kling#/v1/video/kling-4.0", "price": {"per_job_usd": 0.5}}]},
             {"model": "tts", "cache_ttl_s": 3600, "targets": [
                 {"upstream": "elevenlabs", "model": "mock_multilingual_v2", "price": {"per_input_char_usd": 0.00003}}]},
             # ElevenLabs beyond speech: which product a target uses is said.
@@ -2195,6 +2205,61 @@ def sume_checks():
     check("a key with encrypt_to gets a Sume output as an age file",
           job.get("status") == "succeeded" and job.get("upstream") == "sume" and out.get("encryption") == "age"
           and st == 200 and sealed.startswith(b"age-encryption.org/v1\n") and b"\x89PNG" not in sealed, (job, sealed[:40]))
+
+
+def monid_checks():
+    """The Monid adapter against tools/mock_media.py, which follows Monid's
+    public API reference. None of this has met the real service."""
+    def run(body, timeout=30):
+        status, _, job = create_job(body, key=KEY_MONID)
+        return status, wait_job(job.get("id", "missing"), timeout, key=KEY_MONID) if status == 202 else job
+    outcome = lambda job, i=0: ((job.get("attempts") or [{}] * (i + 1))[i]).get("outcome", "")
+
+    section("Monid: one run API in front of many video models")
+    before = stats("monid")
+    status, job = run({"model": "monid-video", "input": {"prompt": "paper boat, neon city", "duration": 4}})
+    st, _, data = call("GET", (job.get("outputs") or [{}])[0].get("url", GATEWAY))
+    check("a Seedance job runs on Monid, is polled to completion, re-hosted and billed per second",
+          status == 202 and job.get("status") == "succeeded" and job.get("upstream") == "monid" and close(job.get("cost_usd"), 0.4)
+          and st == 200 and data[4:8] == b"ftyp" and stats("monid")["polls"] > before["polls"], (job, stats("monid")))
+    last = jcall("GET", MOCK["monid"] + "/_last")[2]
+    check("Monid was sent the endpoint the model names, the prompt as Seedance's content list, maxCost and the job's tag",
+          last.get("body") == {"provider": "bytedance", "endpoint": "/v1/video/seedance-2.5",
+                               "input": {"body": {"content": [{"type": "text", "text": "paper boat, neon city"}], "duration": 4}},
+                               "maxCost": 2.0, "tag": "omnigate:" + str(job.get("id"))}
+          and str(last.get("idempotency_key", "")).startswith("og-"), last)
+    status, job = run({"model": "monid-kling", "input": {"prompt": "an artifact clip", "duration": 5}})
+    st, _, data = call("GET", (job.get("outputs") or [{}])[0].get("url", GATEWAY))
+    check("a file Monid hands out as an artifact (download_link) is fetched and re-hosted",
+          job.get("status") == "succeeded" and close(job.get("cost_usd"), 0.5) and st == 200 and data[4:8] == b"ftyp"
+          and jcall("GET", MOCK["monid"] + "/_last")[2].get("body", {}).get("input") == {"body": {"prompt": "an artifact clip", "duration": 5}}, job)
+
+    section("Monid: failures and failover")
+    status, job = run({"model": "monid-video", "input": {"prompt": "no balance left", "duration": 4}})
+    check("an empty Monid wallet (402) moves the job to the route's next provider",
+          job.get("status") == "succeeded" and job.get("upstream") == "fal" and outcome(job).startswith("monid_http_402: ")
+          and close(job.get("cost_usd"), 0.4), job)
+    status, job = run({"model": "monid-kling", "input": {"prompt": "provider refuses this"}})
+    check("a provider behind Monid that refuses fails the job with its status and message, unbilled",
+          job.get("status") == "failed" and outcome(job) == "monid_provider_http_400: mock provider refused the prompt" and not job.get("cost_usd"), job)
+    status, job = run({"model": "monid-kling", "input": {"prompt": "please fail"}})
+    check("a run Monid reports as FAILED fails the job with Monid's reason, unbilled",
+          job.get("status") == "failed" and outcome(job) == "monid_failed: mock infrastructure failure" and not job.get("cost_usd"), job)
+    status, job = run({"model": "monid-kling", "input": {"prompt": "a blocked run"}})
+    check("a run a Monid budget BLOCKED fails the job with the reason, unbilled",
+          job.get("status") == "failed" and outcome(job) == "monid_blocked: mock workspace budget reached" and not job.get("cost_usd"), job)
+
+    section("Monid: cancel")
+    before = stats("monid")
+    _, _, queued = create_job({"model": "monid-kling", "input": {"prompt": "long queue ahead"}}, key=KEY_MONID)
+    wait_until(lambda: (get_job(queued.get("id", "missing"), KEY_MONID).get("status") == "running" and stats("monid")["polls"] > before["polls"]) or None, 10)
+    jcall("POST", f"{GATEWAY}/v1/jobs/{queued.get('id')}/cancel", key=KEY_MONID, body={})
+    done = wait_until(lambda: (lambda j: j if j.get("status") == "canceled" and not j.get("provider_pending") else None)(get_job(queued.get("id", "missing"), KEY_MONID)), 10) or {}
+    check("a cancel stops the run at Monid and nothing is owed",
+          done.get("status") == "canceled" and not done.get("cost_usd") and wait_until(lambda: stats("monid")["stops"] == before["stops"] + 1 or None, 5), (done, stats("monid")))
+    # 0.4 + 0.5 + 0.4 (fal, after the 402)
+    row = wait_until(lambda: (lambda r: r if close(r.get("cost_usd"), 1.3) else None)(usage_row("monid")), 10) or usage_row("monid")
+    check("the key's ledger holds exactly what these jobs cost", close(row.get("cost_usd"), 1.3), row)
 
 
 def elevenlabs_checks():
@@ -2529,6 +2594,7 @@ def media_checks(stack):
           close((row.get("cost_usd") or 0.0) - spent, 0.05) and stats("openai_images").get("downloads", 0) == files_before, (row, spent))
 
     sume_checks()
+    monid_checks()
     elevenlabs_checks()
 
     section("control-plane restart in the middle of a job")

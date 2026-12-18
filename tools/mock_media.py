@@ -17,6 +17,7 @@ Servers (all on 127.0.0.1):
     9108  Gemini-style generateContent (image, speech) and Interactions API (video)
     9109  xAI-style video generation (submit, then poll by request id)
     9110  Sume-style model API (image and video routers, jobs, cancel)
+    9111  Monid-style run API (run, poll a run, stop; ByteDance and artifact outputs)
 
 Every server answers GET /_stats with its counters. Provider mocks insist on
 a non-empty API key in the header the real service uses.
@@ -75,6 +76,7 @@ PORTS = {
     "gemini": 9108,
     "xai_video": 9109,
     "sume": 9110,
+    "monid": 9111,
 }
 
 # Placeholder shared with config/omnigate.dev.json. Not a real secret.
@@ -1104,6 +1106,139 @@ class Sume(Base):
         self.send(200, {"data": {"request_id": jid, "job_id": jid, "status": "COMPLETED", "result": {"artifacts": artifacts}}})
 
 
+# --------------------------------------------------------------------------
+# Monid-style run API (https://monid.ai/docs/api/overview), as documented in
+# December 2026. Written from the public docs; never compared with the real
+# service. POST /v1/run answers 202 with a runId; GET /v1/runs/<id> reports
+# READY/RUNNING, then a terminal status; POST /v1/runs/<id>/stop stops a run
+# that is not final (409 once it is). The same idempotency-key gives back
+# the same run. What a test wants is steered by words in the prompt (the
+# `prompt` field, or the text items of a `content` list):
+#
+#   "no balance"        402 {code, message}: the wallet is empty
+#   "provider refuses"  the provider behind Monid answers 400: the run is
+#                       COMPLETED with providerResponse.httpStatus 400, and
+#                       the HTTP answer carries the same status
+#   "fail"              the run ends FAILED
+#   "blocked"           the run ends BLOCKED (a workspace budget)
+#   "artifact"          the file comes as an artifact (download_link) instead
+#                       of ByteDance's content.video_url
+#   "long queue"        the run stays RUNNING for 6 s (and can be stopped)
+# --------------------------------------------------------------------------
+
+class Monid(Base):
+    stats = {"submits": 0, "runs_created": 0, "idempotency_hits": 0, "polls": 0, "stops": 0, "downloads": 0}
+    runs: dict = {}
+    by_key: dict = {}
+    last: dict = {}
+
+    @staticmethod
+    def words(body):
+        inner = (body.get("input") or {}).get("body") or {}
+        text = [inner.get("prompt")] if isinstance(inner.get("prompt"), str) else []
+        for item in inner.get("content") or []:
+            if isinstance(item, dict) and isinstance(item.get("text"), str):
+                text.append(item["text"])
+        return " ".join(text), inner
+
+    def run_view(self, rid, r):
+        now = time.time()
+        view = {"runId": rid, "provider": r["provider"], "endpoint": r["endpoint"], "createdAt": "2026-12-18T10:00:00Z",
+                "providerResponse": {"httpStatus": 200}, "price": {"type": "PER_UNIT"}}
+        if r.get("stopped"):
+            view["status"] = "STOPPED"
+            return view
+        if now < r["ready_at"]:
+            view["status"] = "RUNNING"
+            return view
+        text = r["text"]
+        if "fail" in text:
+            view["status"] = "FAILED"
+            view["reason"] = "mock infrastructure failure"
+        elif "blocked" in text:
+            view["status"] = "BLOCKED"
+            view["reason"] = {"code": "BUDGET_EXCEEDED", "message": "mock workspace budget reached"}
+        else:
+            view["status"] = "COMPLETED"
+            file_url = "%s/files/%s.mp4" % (self.base_url(), rid)
+            if "artifact" in text:
+                view["output"] = {"video": {"download_link": file_url, "content_type": "video/mp4", "link_expires_at": "2026-12-19T10:00:00Z"}}
+            else:
+                view["output"] = {"id": "cgt-" + rid, "model": "seedance", "status": "succeeded", "duration": r["duration"],
+                                  "content": {"video_url": file_url}}
+            view["billing"] = {"reportedCost": {"currency": "USD", "value": 1160000, "unit": "MICRO_DOLLAR"}}
+        return view
+
+    def do_POST(self):
+        req = self.json_body()
+        path = self.path.split("?")[0]
+        if not self.bearer("Bearer"):
+            return
+        if path.startswith("/v1/runs/") and path.endswith("/stop"):
+            rid = path[len("/v1/runs/"):-len("/stop")]
+            with LOCK:
+                r = self.runs.get(rid)
+            if r is None:
+                return self.send(404, {"code": 404, "message": "run not found"})
+            if r.get("stopped") or time.time() >= r["ready_at"]:
+                return self.send(409, {"code": 409, "message": "the run is terminal"})
+            self.bump("stops")
+            with LOCK:
+                r["stopped"] = True
+            return self.send(202, {"runId": rid, "status": "STOPPING"})
+        if path != "/v1/run":
+            return self.send(404, {"code": 404, "message": "not found"})
+        if not req.get("provider") or not req.get("endpoint"):
+            return self.send(400, {"code": 400, "message": "provider and endpoint are required"})
+        self.bump("submits")
+        key = self.headers.get("idempotency-key") or ""
+        text, inner = self.words(req)
+        with LOCK:
+            Monid.last = {"body": req, "idempotency_key": key}
+        if "no balance" in text:
+            return self.send(402, {"code": 402, "message": "mock wallet balance too low for this run"})
+        with LOCK:
+            rid = self.by_key.get(key) if key else None
+            if rid is not None:
+                Monid.stats["idempotency_hits"] = Monid.stats.get("idempotency_hits", 0) + 1
+            else:
+                rid = "run_" + uuid.uuid4().hex[:20]
+                delay = 6.0 if "long queue" in text else float(inner.get("mock_delay_s", 1.0))
+                duration = inner.get("duration") if isinstance(inner.get("duration"), (int, float)) else 5
+                self.runs[rid] = {"provider": req["provider"], "endpoint": req["endpoint"], "text": text,
+                                  "ready_at": time.time() + delay, "duration": duration}
+                if key:
+                    self.by_key[key] = rid
+                Monid.stats["runs_created"] = Monid.stats.get("runs_created", 0) + 1
+            r = self.runs[rid]
+        if "provider refuses" in text:
+            return self.send(400, {"runId": rid, "provider": r["provider"], "endpoint": r["endpoint"], "status": "COMPLETED",
+                                   "providerResponse": {"httpStatus": 400, "error": {"message": "mock provider refused the prompt"}}, "output": None})
+        self.send(202, {"runId": rid, "provider": r["provider"], "endpoint": r["endpoint"], "status": "READY"})
+
+    def do_GET(self):
+        if self.maybe_stats():
+            return
+        path = self.path.split("?")[0]
+        if path == "/_last":
+            with LOCK:
+                return self.send(200, dict(Monid.last))
+        if path.startswith("/files/"):
+            self.bump("downloads")
+            return self.send(200, fake_mp4(path), "video/mp4")
+        if not self.bearer("Bearer"):
+            return
+        if not path.startswith("/v1/runs/"):
+            return self.send(404, {"code": 404, "message": "not found"})
+        rid = path[len("/v1/runs/"):]
+        with LOCK:
+            r = self.runs.get(rid)
+        if r is None:
+            return self.send(404, {"code": 404, "message": "run not found"})
+        self.bump("polls")
+        self.send(200, self.run_view(rid, r))
+
+
 def main():
     servers = [
         ("replicate_ok", replicate_handler(False)),
@@ -1116,6 +1251,7 @@ def main():
         ("gemini", Gemini),
         ("xai_video", XaiVideo),
         ("sume", Sume),
+        ("monid", Monid),
     ]
     for name, handler in servers:
         httpd = ThreadingHTTPServer((BIND, PORTS[name]), handler)

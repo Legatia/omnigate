@@ -23,7 +23,7 @@ the fal adapter is still not verified.
 - [Text providers](#text-providers): OpenAI, Anthropic, Gemini, xAI, NEAR
   AI Cloud, uncensored models, other OpenAI-compatible services
 - [Media providers](#media-providers): Replicate, fal, OpenAI images,
-  ElevenLabs, Gemini image and speech, Gemini video, xAI video, Sume
+  ElevenLabs, Gemini image and speech, Gemini video, xAI video, Sume, Monid
 - [Not reachable](#not-reachable)
 
 Model ids in the examples marked `<...>` are placeholders: use an id your
@@ -450,6 +450,7 @@ None of them has been used with a real provider.
 | `gemini_interactions` | Gemini Interactions API (video) | one call, or submit and poll | verified in the foreground; background polling mock only |
 | `xai_video` | xAI video generation | submit and poll | verified |
 | `sume` | Sume image and video routers | submit and poll | real image and video job; cancel and refusals mock only |
+| `monid` | Monid run API (one key for many providers' endpoints) | submit and poll | mock only |
 
 ### Replicate
 
@@ -908,6 +909,79 @@ request is a job that is polled.
 
 Status: **partly verified.** The adapter was written from Sume's public
 documentation (read on 11 November 2026). Checked against the real service on 11 November 2026 with one image job (`gpt-image-2`, low quality) and one 3-second video job (`gemini-omni-flash-1.2`, 360p): submit, polling, the result and the download worked as written, and the video was billed from the duration Sume reported (3.029 s for a 3 s request). Cancel, refusals such as insufficient funds, idempotent replay and failed jobs have only met the mock.
+
+### Monid
+
+[Monid](https://monid.ai/docs/api/overview) is a pay-per-call router: one
+key and one prepaid balance reach many providers' endpoints through one
+run API, video generation among them (ByteDance Seedance, Kling, Wan,
+MiniMax, Gemini, HeyGen). A run is started with `POST /v1/run` and polled
+with `GET /v1/runs/{runId}`.
+
+```json
+{ "name": "monid", "kind": "monid", "api_key_env": "MONID_API_KEY" }
+```
+
+`base_url` may be left out for this kind; it defaults to
+`https://api.monid.ai`. The key is made at `https://app.monid.ai`.
+
+```json
+{
+  "model": "seedance",
+  "timeout_s": 1800,
+  "targets": [
+    {
+      "upstream": "monid",
+      "model": "bytedance#/v1/video/seedance-2.5",
+      "max_cost_usd": 5,
+      "max_seconds": 30,
+      "price": { "per_second_usd": 0.0 }
+    }
+  ]
+}
+```
+
+- **The target's `model` is Monid's endpoint**, written as Monid writes
+  it: `"<provider>#<endpoint>"`, for example
+  `"bytedance#/v1/video/seedance-2.5"` or `"kling#/v1/video/kling-4.0"`.
+  Monid's catalog (`monid discover`, `monid inspect`, both free) names the
+  endpoints and their inputs.
+- `input` is sent as the run's `input.body`, unchanged: each endpoint has
+  its own body, and the gateway does not translate between them. One
+  exception, for ByteDance only: Seedance takes a `content` list, so an
+  input with a `prompt` and no `content` is sent with
+  `content: [{"type": "text", "text": <prompt>}]`, and an `image` URL
+  becomes an `image_url` item after it. A `content` list the client sends
+  is passed on as it is.
+- **`max_cost_usd`** on the target is sent as the run's `maxCost`: Monid
+  refuses a run whose estimate is above it (`MAX_COST_EXCEEDED`). Monid
+  says metered endpoints can still end above it. It protects your Monid
+  balance; what a client is charged is the target's `price`, as for every
+  provider.
+- **Not charged twice.** Every submit carries an `idempotency-key` derived
+  from the job id and the attempt; a submit sent again (a lost answer, a
+  restart before the run id was recorded) gets the first run back. The
+  run is tagged `omnigate:<job id>`.
+- **The file.** A finished run's `output` is searched in document order:
+  first Monid's artifact objects (`download_link`, skipped once expired),
+  then `video_url` or `audio_url` (ByteDance's answer has the video at
+  `content.video_url`, valid for about a day), then any `url`; only
+  `http(s)` links are taken. The file is downloaded and re-hosted at once,
+  under the same address checks as every provider. A numeric `duration`
+  at the top of the output is used as the seconds made.
+- **Failures** are recorded as `monid_http_<status>: <message>` for a
+  refused request (`monid_http_402` is an empty wallet; like every refusal
+  it moves the job to the route's next target), `monid_provider_http_<n>`
+  when the provider behind Monid refused, and `monid_failed`,
+  `monid_blocked`, `monid_stopped` or `monid_timed_out` for a run that
+  ended so, each with Monid's reason.
+- **Cancel** calls `POST /v1/runs/{runId}/stop`. A run Monid can no
+  longer stop (409) keeps being polled, and its price is recorded if it
+  completes.
+
+Status: **mock only.** Written from Monid's public API reference (read on
+18 December 2026) and checked against `tools/mock_media.py`; no run has
+been made on the real service.
 
 ### Failover across media providers
 

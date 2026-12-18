@@ -167,6 +167,12 @@
         "kind": "sume",
         "base_url": "https://api.sume.com",
         "api_key_env": "SUME_API_KEY"
+      },
+      {
+        "name": "monid",
+        "kind": "monid",
+        "base_url": "https://api.monid.ai",
+        "api_key_env": "MONID_API_KEY"
       }
     ],
     "routes": [
@@ -345,6 +351,21 @@
             "router": "image",
             "price": {
               "per_output_usd": 0.0
+            }
+          }
+        ]
+      },
+      {
+        "model": "seedance",
+        "timeout_s": 1800,
+        "targets": [
+          {
+            "upstream": "monid",
+            "model": "bytedance#/v1/video/seedance-2.5",
+            "max_cost_usd": 5,
+            "max_seconds": 30,
+            "price": {
+              "per_second_usd": 0.0
             }
           }
         ]

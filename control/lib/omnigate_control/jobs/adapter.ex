@@ -99,7 +99,7 @@ defmodule OmnigateControl.Jobs.Adapter do
   ever apply to the target's `default_seconds`; the config loader insists
   that one is set.
   """
-  def takes_duration?(kind), do: kind in ~w(replicate fal xai_video sume)
+  def takes_duration?(kind), do: kind in ~w(replicate fal xai_video sume monid)
 
   @doc """
   The same question for one target: an ElevenLabs upstream takes a duration
@@ -160,9 +160,10 @@ defmodule OmnigateControl.Jobs.Adapter do
   def for_kind("xai_video"), do: Adapters.XaiVideo
   def for_kind("gemini_interactions"), do: Adapters.GeminiInteractions
   def for_kind("sume"), do: Adapters.Sume
+  def for_kind("monid"), do: Adapters.Monid
   def for_kind(_), do: nil
 
-  def kinds, do: ~w(replicate fal openai_images elevenlabs gemini xai_video gemini_interactions sume)
+  def kinds, do: ~w(replicate fal openai_images elevenlabs gemini xai_video gemini_interactions sume monid)
 
   # -- helpers shared by adapters -------------------------------------------
 

@@ -24,7 +24,10 @@ only met a mock, is tracked in the README's
   for many providers' endpoints (Seedance, Kling, Wan, MiniMax and more).
   A target's model is Monid's `"<provider>#<endpoint>"`; an optional
   `max_cost_usd` is sent as the run's `maxCost`; submits carry an
-  idempotency key; cancel stops the run. Mock only so far
+  idempotency key, and are sent again with it while Monid says the first
+  is still running; cancel stops the run and polls it to its end, billing
+  one Monid still completes; per-second prices read the length wherever
+  Monid's providers take it, and refuse a frame count. Mock only so far
   ([docs/providers.md](docs/providers.md#monid)).
 
 ## [1.4.0] - 2026-11-29

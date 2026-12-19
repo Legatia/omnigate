@@ -2257,9 +2257,20 @@ def monid_checks():
     done = wait_until(lambda: (lambda j: j if j.get("status") == "canceled" and not j.get("provider_pending") else None)(get_job(queued.get("id", "missing"), KEY_MONID)), 10) or {}
     check("a cancel stops the run at Monid and nothing is owed",
           done.get("status") == "canceled" and not done.get("cost_usd") and wait_until(lambda: stats("monid")["stops"] == before["stops"] + 1 or None, 5), (done, stats("monid")))
-    # 0.4 + 0.5 + 0.4 (fal, after the 402)
-    row = wait_until(lambda: (lambda r: r if close(r.get("cost_usd"), 1.3) else None)(usage_row("monid")), 10) or usage_row("monid")
-    check("the key's ledger holds exactly what these jobs cost", close(row.get("cost_usd"), 1.3), row)
+    # Monid's stop is asynchronous: the run is STOPPING first, and a metered
+    # endpoint then settles COMPLETED and is billed. The gateway waits for
+    # the run's end and bills that, instead of settling at nothing.
+    before = stats("monid")
+    _, _, metered = create_job({"model": "monid-kling", "input": {"prompt": "long queue, metered"}}, key=KEY_MONID)
+    wait_until(lambda: (get_job(metered.get("id", "missing"), KEY_MONID).get("status") == "running" and stats("monid")["polls"] > before["polls"]) or None, 10)
+    jcall("POST", f"{GATEWAY}/v1/jobs/{metered.get('id')}/cancel", key=KEY_MONID, body={})
+    # (The job's public view has no provider_pending: the settled attempt is what shows the end.)
+    done = wait_until(lambda: (lambda j: j if j.get("status") == "canceled" and j.get("attempts") else None)(get_job(metered.get("id", "missing"), KEY_MONID)), 15) or {}
+    check("a stopped run that Monid still completes (metered) is billed, not settled at nothing",
+          done.get("status") == "canceled" and close(done.get("cost_usd"), 0.5) and stats("monid")["stops"] == before["stops"] + 1, (done, stats("monid")))
+    # 0.4 + 0.5 + 0.4 (fal, after the 402) + 0.5 (the metered stop)
+    row = wait_until(lambda: (lambda r: r if close(r.get("cost_usd"), 1.8) else None)(usage_row("monid")), 10) or usage_row("monid")
+    check("the key's ledger holds exactly what these jobs cost", close(row.get("cost_usd"), 1.8), row)
 
 
 def elevenlabs_checks():

@@ -56,9 +56,17 @@ defmodule OmnigateControl.Jobs.Adapters.Monid do
     3. any other `url` string
 
   Only `http(s)` links are taken. The runner downloads and re-hosts them
-  without credentials, as it does for every provider. When the output
-  carries a numeric `duration` at its top level, that is reported as the
-  seconds made.
+  without credentials, as it does for every provider. The largest
+  `duration` or `video_duration` anywhere in the output is reported as the
+  seconds made (`measured_seconds/1`); the seconds asked for are read where
+  Monid's providers take them (`requested_seconds/1`).
+
+  ## Stopping
+
+  Monid's stop answers 202 and moves the run to `STOPPING`; a metered
+  endpoint is billed for what it made and may then settle as `COMPLETED`.
+  `cancel/5` therefore always answers `:not_canceled`, and the runner polls
+  the run to its end and bills it only if it completed.
 
   ## Cost
 
@@ -90,6 +98,14 @@ defmodule OmnigateControl.Jobs.Adapters.Monid do
 
   def default_base_url, do: @default_base_url
 
+  # How often a submit is sent again, always with the same idempotency key:
+  # once after a network error or a 5xx; while Monid says the key's first
+  # request is still running (409 IDEMPOTENCY_KEY_IN_USE, "retry shortly with
+  # the same key"); and after a 429, when Retry-After says.
+  @in_use_tries 10
+  @rate_tries 3
+  @longest_wait_ms 30_000
+
   @impl true
   def submit(up, model, input, ctx) do
     case endpoint(model) do
@@ -99,12 +115,16 @@ defmodule OmnigateControl.Jobs.Adapters.Monid do
       {provider, path} ->
         body = request_body(provider, path, input, ctx)
         headers = [{"idempotency-key", idempotency_key(ctx)} | headers(ctx)]
-        send_submit("#{up.base_url}/v1/run", headers, JSON.encode!(body), 1)
+        send_submit("#{up.base_url}/v1/run", headers, JSON.encode!(body), ctx, %{transient: 1, in_use: @in_use_tries, rate: @rate_tries})
     end
   end
 
-  defp send_submit(url, headers, body, tries_left) do
-    case Http.request(:post, url, headers, body, timeout: 60_000) do
+  defp send_submit(url, headers, body, ctx, left) do
+    # A synchronous run answers when the provider does: wait as long as the
+    # route allows, so a slow run is not sent again (and paid twice).
+    answer = Http.request(:post, url, headers, body, timeout: Map.get(ctx, :timeout_ms, 60_000), max_body: Adapter.inline_cap(ctx))
+
+    case answer do
       {:ok, %{status: status, body: resp}} when status in 200..299 ->
         case decode(resp) do
           %{"runId" => id} = run when is_binary(id) and id != "" ->
@@ -117,14 +137,50 @@ defmodule OmnigateControl.Jobs.Adapters.Monid do
             {:error, "monid_unexpected_response: the run answer names no runId"}
         end
 
-      # The same request again with the same key: Monid gives back the first run.
-      answer when tries_left > 0 ->
-        if transient?(answer), do: send_submit(url, headers, body, tries_left - 1), else: refused(answer)
+      {:error, :response_too_large} ->
+        too_large()
 
-      answer ->
+      {:ok, %{status: 409} = resp} ->
+        if left.in_use > 0 and error_code(resp.body) == "IDEMPOTENCY_KEY_IN_USE" do
+          Process.sleep(wait_ms(resp, 2_000))
+          send_submit(url, headers, body, ctx, %{left | in_use: left.in_use - 1})
+        else
+          refused(answer)
+        end
+
+      {:ok, %{status: 429} = resp} when left.rate > 0 ->
+        Process.sleep(wait_ms(resp, 1_000))
+        send_submit(url, headers, body, ctx, %{left | rate: left.rate - 1})
+
+      # The same request again with the same key: Monid gives back the first run.
+      _ when left.transient > 0 ->
+        if transient?(answer), do: send_submit(url, headers, body, ctx, %{left | transient: left.transient - 1}), else: refused(answer)
+
+      _ ->
         refused(answer)
     end
   end
+
+  defp error_code(body) do
+    case decode(body) do
+      %{"errorCode" => c} when is_binary(c) -> c
+      _ -> nil
+    end
+  end
+
+  # Retry-After in seconds, else `default`, never more than 30 s.
+  defp wait_ms(resp, default) do
+    header = (Map.get(resp, :headers) || %{}) |> Map.get("retry-after")
+
+    case header && Integer.parse(String.trim(header)) do
+      {s, ""} when s >= 0 -> min(s * 1_000, @longest_wait_ms)
+      _ -> default
+    end
+  end
+
+  # An answer larger than the gateway reads is not a passing fault: asking
+  # again gets the same answer (and failing over would pay again).
+  defp too_large, do: {:error, "monid_response_too_large: Monid's answer is larger than the gateway reads (max_inline_bytes)"}
 
   # A provider's non-2xx answer comes back with the provider's status and a
   # run body; anything else is Monid's own `{code, message}`.
@@ -145,27 +201,30 @@ defmodule OmnigateControl.Jobs.Adapters.Monid do
 
   @impl true
   def poll(up, _model, id, _state, ctx) do
-    case Http.request(:get, "#{up.base_url}/v1/runs/#{URI.encode(id, &URI.char_unreserved?/1)}", headers(ctx)) do
+    case Http.request(:get, "#{up.base_url}/v1/runs/#{URI.encode(id, &URI.char_unreserved?/1)}", headers(ctx), nil, max_body: Adapter.inline_cap(ctx)) do
       {:ok, %{status: 200, body: body}} -> interpret(decode(body))
+      {:error, :response_too_large} -> too_large()
       other -> if transient?(other), do: {:transient, failure(other)}, else: {:error, failure(other)}
     end
   end
 
+  # Monid's stop is asynchronous: 202 moves the run to STOPPING, and a
+  # metered run is billed for what it made before the stop and may settle as
+  # COMPLETED. So the answer is always `:not_canceled`, whatever the stop
+  # request got back (202, 409 for a run already final, an error): the
+  # runner goes on asking how the run ends, settles nothing for STOPPED (or
+  # any other failure) and bills a run that COMPLETED.
   @impl true
   def cancel(up, _model, id, _state, ctx) do
-    case Http.request(:post, "#{up.base_url}/v1/runs/#{URI.encode(id, &URI.char_unreserved?/1)}/stop", headers(ctx), "{}") do
-      # The run is already final, or cannot be stopped: the runner keeps
-      # asking how it ends, and bills it if it completes.
-      {:ok, %{status: 409}} -> :not_canceled
-      _ -> :ok
-    end
+    _ = Http.request(:post, "#{up.base_url}/v1/runs/#{URI.encode(id, &URI.char_unreserved?/1)}/stop", headers(ctx), "{}")
+    :not_canceled
   end
 
   @doc false
   def interpret(%{"status" => status}) when status in @pending, do: :pending
 
   def interpret(%{"status" => "COMPLETED"} = run) do
-    http = get_in(run, ["providerResponse", "httpStatus"])
+    http = dig(run, ["providerResponse", "httpStatus"])
 
     cond do
       is_integer(http) and http not in 200..299 ->
@@ -188,8 +247,31 @@ defmodule OmnigateControl.Jobs.Adapters.Monid do
   def interpret(%{"status" => status}) when is_binary(status), do: {:error, Text.line("monid_unexpected_status: #{status}", 120)}
   def interpret(_), do: {:error, "monid_unexpected_response: no run status"}
 
-  defp done(outputs, %{"duration" => s}) when is_number(s) and s > 0, do: {:done, outputs, %{seconds: s}}
-  defp done(outputs, _), do: {:done, outputs}
+  defp done(outputs, output) do
+    case measured_seconds(output) do
+      s when s > 0 -> {:done, outputs, %{seconds: s}}
+      _ -> {:done, outputs}
+    end
+  end
+
+  @doc """
+  The seconds a finished run says it made: the largest `duration` or
+  `video_duration` anywhere in its output (ByteDance at the top, Kling's
+  `"5"` inside its task result, ...), a number or a numeric string. The
+  largest, so that a small figure somewhere in the answer never lowers the
+  bill below the length that was made.
+  """
+  def measured_seconds(%{} = map) do
+    map
+    |> Enum.map(fn
+      {k, v} when k in ["duration", "video_duration"] and not is_map(v) and not is_list(v) -> Adapter.quantity(v)
+      {_k, v} -> measured_seconds(v)
+    end)
+    |> Enum.max(fn -> 0 end)
+  end
+
+  def measured_seconds(list) when is_list(list), do: list |> Enum.map(&measured_seconds/1) |> Enum.max(fn -> 0 end)
+  def measured_seconds(_), do: 0
 
   @doc """
   The files in a run's `output`, as described in the module doc: artifact
@@ -270,8 +352,63 @@ defmodule OmnigateControl.Jobs.Adapters.Monid do
   def billable(input) do
     %{
       chars: Adapter.chars(input, ~w(prompt text input)) + Adapter.text_chars(input["content"]),
-      seconds: Adapter.seconds(input, ~w(duration seconds))
+      seconds: requested_seconds(input)
     }
+  end
+
+  @doc """
+  The seconds a run asks for, wherever Monid's providers take a length:
+  `duration`/`seconds` at the top, in `parameters` (Wan's DashScope-style
+  body), and a `--dur N` or `--duration N` flag in the prompt text
+  (Seedance reads those). The largest counts.
+  """
+  def requested_seconds(input) when is_map(input) do
+    params = if is_map(input["parameters"]), do: input["parameters"], else: %{}
+    Enum.max([Adapter.seconds(input, ~w(duration seconds)), Adapter.seconds(params, ~w(duration seconds)), prompt_seconds(input)])
+  end
+
+  def requested_seconds(_), do: 0
+
+  @doc """
+  A reason when `input` asks for a length the gateway cannot price (a frame
+  count, at the top, in `parameters`, or as `--frames` in the prompt), else
+  nil. A target priced per second refuses such a job.
+  """
+  def unpriced_duration(input) when is_map(input) do
+    params = if is_map(input["parameters"]), do: input["parameters"], else: %{}
+
+    cond do
+      Map.has_key?(input, "frames") or Map.has_key?(params, "frames") or Map.has_key?(params, "num_frames") or Map.has_key?(input, "num_frames") ->
+        "a length given in frames cannot be priced per second: send \"input.duration\" in seconds"
+
+      Enum.any?(texts(input), &Regex.match?(~r/--(frames|fr)\b/, &1)) ->
+        "a --frames flag in the prompt cannot be priced per second: send \"input.duration\" in seconds"
+
+      true ->
+        nil
+    end
+  end
+
+  def unpriced_duration(_), do: nil
+
+  defp prompt_seconds(input) do
+    input
+    |> texts()
+    |> Enum.flat_map(&Regex.scan(~r/--(?:dur|duration)[ =]+(\d+(?:\.\d+)?)/, &1, capture: :all_but_first))
+    |> Enum.map(fn [n] -> Adapter.quantity(n) end)
+    |> Enum.max(fn -> 0 end)
+  end
+
+  defp texts(input) do
+    prompt = if is_binary(input["prompt"]), do: [input["prompt"]], else: []
+
+    content =
+      case input["content"] do
+        list when is_list(list) -> for %{"text" => t} when is_binary(t) <- list, do: t
+        _ -> []
+      end
+
+    prompt ++ content
   end
 
   # Monid's error body is `{"code": 400, "message": ...}`; a run body names
@@ -289,21 +426,25 @@ defmodule OmnigateControl.Jobs.Adapters.Monid do
 
   defp failure({:error, reason}), do: Text.line("monid_request_failed: #{inspect(reason)}", 300)
 
+  # The provider's error body is its own: any shape, so only text or a
+  # number is ever taken from it, never a map or a list.
   defp detail(run) do
-    cond do
-      is_binary(run["reason"]) -> run["reason"]
-      is_map(run["reason"]) -> run["reason"]["message"] || run["reason"]["code"] || "no detail"
-      is_binary(get_in(run, ["providerResponse", "error"])) -> get_in(run, ["providerResponse", "error"])
-      is_map(get_in(run, ["providerResponse", "error"])) -> provider_error(get_in(run, ["providerResponse", "error"]))
-      is_map(run["output"]) and is_map(run["output"]["error"]) -> provider_error(run["output"]["error"])
-      is_map(run["output"]) and is_binary(run["output"]["message"]) -> run["output"]["message"]
-      is_binary(run["message"]) -> run["message"]
-      true -> "no detail"
-    end
-    |> to_string()
+    [run["reason"], dig(run, ["providerResponse", "error"]), dig(run, ["output", "error"]), dig(run, ["output", "message"]), run["message"]]
+    |> Enum.find_value("no detail", &said/1)
   end
 
-  defp provider_error(e), do: e["message"] || e["code"] || "no detail"
+  defp said(s) when is_binary(s) and s != "", do: s
+  defp said(%{} = m), do: Enum.find_value([m["message"], m["code"], m["detail"]], &leaf/1)
+  defp said(_), do: nil
+
+  defp leaf(s) when is_binary(s) and s != "", do: s
+  defp leaf(n) when is_integer(n), do: Integer.to_string(n)
+  defp leaf(_), do: nil
+
+  # get_in that answers nil where a value on the way is not a map.
+  defp dig(value, []), do: value
+  defp dig(%{} = map, [key | rest]), do: dig(Map.get(map, key), rest)
+  defp dig(_, _), do: nil
 
   defp headers(ctx), do: [{"authorization", "Bearer #{ctx.api_key}"}]
 end

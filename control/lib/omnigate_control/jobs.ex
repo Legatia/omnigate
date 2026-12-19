@@ -902,9 +902,27 @@ defmodule OmnigateControl.Jobs do
       # duration is billed on the target's default whatever the input says,
       # exactly as `job_cost/5` does (its adapter reports 0 seconds).
       upstream = ConfigStore.media_upstream(target.upstream)
-      requested = if upstream && Adapter.takes_duration?(upstream.kind, target), do: in_request, else: 0
+      adapter = upstream && Adapter.for_kind(upstream.kind)
+      takes = upstream != nil and Adapter.takes_duration?(upstream.kind, target)
+
+      # An adapter that sends the whole input on (Monid) knows where else its
+      # providers read a length; one it cannot price is refused here.
+      {requested, unpriced} =
+        cond do
+          not takes ->
+            {0, nil}
+
+          adapter && Code.ensure_loaded?(adapter) && function_exported?(adapter, :requested_seconds, 1) ->
+            {apply(adapter, :requested_seconds, [input]), apply(adapter, :unpriced_duration, [input])}
+
+          true ->
+            {in_request, nil}
+        end
 
       cond do
+        is_binary(unpriced) ->
+          {:error, 400, "invalid_request", unpriced}
+
         requested <= 0 and is_nil(Map.get(target, :default_seconds)) ->
           {:error, 400, "invalid_request",
            "this model is priced per second: send \"input.duration\", a number of seconds above 0 " <>

@@ -945,7 +945,8 @@ with `GET /v1/runs/{runId}`.
   it: `"<provider>#<endpoint>"`, for example
   `"bytedance#/v1/video/seedance-2.5"` or `"kling#/v1/video/kling-4.0"`.
   Monid's catalog (`monid discover`, `monid inspect`, both free) names the
-  endpoints and their inputs.
+  endpoints and their inputs. A model without the `#` is refused when the
+  config loads.
 - `input` is sent as the run's `input.body`, unchanged: each endpoint has
   its own body, and the gateway does not translate between them. One
   exception, for ByteDance only: Seedance takes a `content` list, so an
@@ -957,27 +958,44 @@ with `GET /v1/runs/{runId}`.
   refuses a run whose estimate is above it (`MAX_COST_EXCEEDED`). Monid
   says metered endpoints can still end above it. It protects your Monid
   balance; what a client is charged is the target's `price`, as for every
-  provider.
+  provider. Monid takes at most 6 decimals; more is refused when the config
+  loads.
+- **Priced per second.** Monid's endpoints read a length in different
+  places, so for a `monid` target the seconds asked for are the largest of
+  `duration`/`seconds` at the top, the same in `parameters`, and a
+  `--dur N` or `--duration N` flag in the prompt text; that figure is what
+  `max_seconds` checks and what is billed. A length the gateway cannot
+  price (a frame count: `frames` or `num_frames`, or `--frames` in the
+  prompt) is refused on a per-second route.
 - **Not charged twice.** Every submit carries an `idempotency-key` derived
   from the job id and the attempt; a submit sent again (a lost answer, a
   restart before the run id was recorded) gets the first run back. The
-  run is tagged `omnigate:<job id>`.
+  run is tagged `omnigate:<job id>`. The submit waits as long as the
+  route's `timeout_s` (a synchronous run answers only when the provider
+  has). While Monid answers 409 `IDEMPOTENCY_KEY_IN_USE` (the first request
+  with that key is still running) the submit is sent again with the same
+  key, up to 10 times; a 429 is sent again after its `Retry-After` (at
+  most 30 s), up to 3 times.
 - **The file.** A finished run's `output` is searched in document order:
   first Monid's artifact objects (`download_link`, skipped once expired),
   then `video_url` or `audio_url` (ByteDance's answer has the video at
   `content.video_url`, valid for about a day), then any `url`; only
   `http(s)` links are taken. The file is downloaded and re-hosted at once,
-  under the same address checks as every provider. A numeric `duration`
-  at the top of the output is used as the seconds made.
+  under the same address checks as every provider. The largest
+  `duration` or `video_duration` anywhere in the output (a number or a
+  numeric string) is used as the seconds made. An answer from Monid larger
+  than `media.max_inline_bytes` fails the attempt and is not asked again.
 - **Failures** are recorded as `monid_http_<status>: <message>` for a
   refused request (`monid_http_402` is an empty wallet; like every refusal
   it moves the job to the route's next target), `monid_provider_http_<n>`
   when the provider behind Monid refused, and `monid_failed`,
   `monid_blocked`, `monid_stopped` or `monid_timed_out` for a run that
   ended so, each with Monid's reason.
-- **Cancel** calls `POST /v1/runs/{runId}/stop`. A run Monid can no
-  longer stop (409) keeps being polled, and its price is recorded if it
-  completes.
+- **Cancel** calls `POST /v1/runs/{runId}/stop`. Monid's stop is
+  asynchronous (the run is `STOPPING` first) and a metered endpoint is
+  billed for what it made before the stop, so whatever the stop answers,
+  the run keeps being polled to its end: `STOPPED` (or any failure) owes
+  nothing, and a run that `COMPLETED` has its price recorded.
 
 Status: **mock only.** Written from Monid's public API reference (read on
 18 December 2026) and checked against `tools/mock_media.py`; no run has

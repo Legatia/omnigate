@@ -1124,6 +1124,8 @@ class Sume(Base):
 #   "artifact"          the file comes as an artifact (download_link) instead
 #                       of ByteDance's content.video_url
 #   "long queue"        the run stays RUNNING for 6 s (and can be stopped)
+#   "metered"           a stop is billed for what was made: after STOPPING
+#                       the run settles COMPLETED with its file, not STOPPED
 # --------------------------------------------------------------------------
 
 class Monid(Base):
@@ -1146,8 +1148,15 @@ class Monid(Base):
         view = {"runId": rid, "provider": r["provider"], "endpoint": r["endpoint"], "createdAt": "2026-12-18T10:00:00Z",
                 "providerResponse": {"httpStatus": 200}, "price": {"type": "PER_UNIT"}}
         if r.get("stopped"):
-            view["status"] = "STOPPED"
-            return view
+            # Monid's stop is asynchronous: STOPPING for a moment, then STOPPED,
+            # or COMPLETED for a metered endpoint (billed for what it made).
+            if now < r.get("stopped_at", 0) + 1.5:
+                view["status"] = "STOPPING"
+                return view
+            if "metered" not in r["text"]:
+                view["status"] = "STOPPED"
+                return view
+            now = r["ready_at"]
         if now < r["ready_at"]:
             view["status"] = "RUNNING"
             return view
@@ -1185,6 +1194,7 @@ class Monid(Base):
             self.bump("stops")
             with LOCK:
                 r["stopped"] = True
+                r["stopped_at"] = time.time()
             return self.send(202, {"runId": rid, "status": "STOPPING"})
         if path != "/v1/run":
             return self.send(404, {"code": 404, "message": "not found"})

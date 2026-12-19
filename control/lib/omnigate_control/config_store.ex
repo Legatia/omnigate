@@ -499,6 +499,15 @@ defmodule OmnigateControl.ConfigStore do
   defp check_max_costs!(media) do
     kinds = Map.new(media.upstreams, &{&1.name, &1.kind})
 
+    # A monid target's model names the endpoint as "<provider>#<endpoint>";
+    # anything else would fail every job at submit.
+    for route <- media.routes, target <- route.targets, kinds[target.upstream] == "monid" do
+      if OmnigateControl.Jobs.Adapters.Monid.endpoint(target.model) == nil do
+        raise ArgumentError,
+              "media route #{inspect(route.model)}: a monid target's \"model\" is \"<provider>#<endpoint>\" (as Monid names it), got #{inspect(target.model)}"
+      end
+    end
+
     for route <- media.routes, target <- route.targets, Map.has_key?(target, :max_cost_usd) do
       max = target.max_cost_usd
 
@@ -509,6 +518,11 @@ defmodule OmnigateControl.ConfigStore do
 
         not (is_number(max) and max > 0 and max <= 100_000) ->
           raise ArgumentError, "media route #{inspect(route.model)}: \"max_cost_usd\" is a number of US dollars above 0, got #{inspect(max)}"
+
+        # Monid refuses a maxCost with more than 6 decimals (400), which
+        # would fail every job on the target.
+        is_float(max) and Float.round(max, 6) != max ->
+          raise ArgumentError, "media route #{inspect(route.model)}: \"max_cost_usd\" has at most 6 decimals, got #{inspect(max)}"
 
         true ->
           :ok

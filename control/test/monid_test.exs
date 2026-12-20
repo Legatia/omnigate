@@ -130,7 +130,8 @@ defmodule OmnigateControl.MonidTest do
       assert Monid.interpret(%{"status" => "FAILED", "reason" => "infrastructure"}) == {:error, "monid_failed: infrastructure"}
       assert Monid.interpret(%{"status" => "STOPPED"}) == {:error, "monid_stopped: no detail"}
       assert Monid.interpret(%{"status" => "TIMED_OUT"}) == {:error, "monid_timed_out: no detail"}
-      assert {:error, "monid_unexpected_status: " <> _} = Monid.interpret(%{"status" => "WEIRD"})
+      # a status Monid may add later: still under way; the route's timeout ends it and the run is stopped
+      assert Monid.interpret(%{"status" => "WEIRD"}) == :pending
     end
   end
 

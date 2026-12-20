@@ -27,7 +27,13 @@ only met a mock, is tracked in the README's
   idempotency key, and are sent again with it while Monid says the first
   is still running; cancel stops the run and polls it to its end, billing
   one Monid still completes; per-second prices read the length wherever
-  Monid's providers take it, and refuse a frame count. Mock only so far
+  Monid's providers take it, and refuse a frame count. A submit never runs
+  past the attempt's deadline, is not sent again where the same key would
+  get the same answer, and a run whose id is unknown is found by the job's
+  tag; polling slows to every 5 seconds. A run that finishes after its job
+  ended is not downloaded (any provider), and seconds a provider reports
+  are billed no higher than those asked for (or the target's default) and
+  its `max_seconds`. Mock only so far
   ([docs/providers.md](docs/providers.md#monid)).
 
 ## [1.4.0] - 2026-11-29

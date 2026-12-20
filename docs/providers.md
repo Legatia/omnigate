@@ -970,12 +970,21 @@ with `GET /v1/runs/{runId}`.
 - **Not charged twice.** Every submit carries an `idempotency-key` derived
   from the job id and the attempt; a submit sent again (a lost answer, a
   restart before the run id was recorded) gets the first run back. The
-  run is tagged `omnigate:<job id>`. The submit waits as long as the
-  route's `timeout_s` (a synchronous run answers only when the provider
-  has). While Monid answers 409 `IDEMPOTENCY_KEY_IN_USE` (the first request
-  with that key is still running) the submit is sent again with the same
-  key, up to 10 times; a 429 is sent again after its `Retry-After` (at
-  most 30 s), up to 3 times.
+  run is tagged `omnigate:<job id>`. The submit waits at most until the
+  attempt's deadline, its start plus the route's `timeout_s` (a synchronous
+  run answers only when the provider has), and nothing is sent again or
+  waited for past it. Sent again with the same key: once after a
+  connection error or Monid's own 5xx; while Monid answers 409
+  `IDEMPOTENCY_KEY_IN_USE` (up to 10 times); after Monid's own 429
+  `RATE_LIMITED`, after its `Retry-After` (at most 30 s, up to 3 times).
+  Not sent again: a 502 (the provider refused), a 429 or 5xx that carries
+  the provider's run (the same key gets the same answer), or a 429 for
+  another limit (`SANDBOX_LIMIT_REACHED`). When the run may exist but its
+  id is unknown (the submit timed out, the deadline came during a wait,
+  or Monid answered 422 `IDEMPOTENCY_KEY_REUSED` after a restart with a
+  changed config), the job's runs are looked up by the tag and the newest
+  on the same endpoint is followed, and stopped at the route's timeout,
+  instead of being left running.
 - **The file.** A finished run's `output` is searched in document order:
   first Monid's artifact objects (`download_link`, skipped once expired),
   then `video_url` or `audio_url` (ByteDance's answer has the video at
@@ -983,7 +992,10 @@ with `GET /v1/runs/{runId}`.
   `http(s)` links are taken. The file is downloaded and re-hosted at once,
   under the same address checks as every provider. The largest
   `duration` or `video_duration` anywhere in the output (a number or a
-  numeric string) is used as the seconds made. An answer from Monid larger
+  numeric string) is used as the seconds made, but never more than the
+  seconds asked for (or `default_seconds`) nor than `max_seconds`: a shorter
+  run is billed for what it made. A status the gateway doesn't know is taken
+  as still running. An answer from Monid larger
   than `media.max_inline_bytes` fails the attempt and is not asked again.
 - **Failures** are recorded as `monid_http_<status>: <message>` for a
   refused request (`monid_http_402` is an empty wallet; like every refusal
@@ -995,7 +1007,10 @@ with `GET /v1/runs/{runId}`.
   asynchronous (the run is `STOPPING` first) and a metered endpoint is
   billed for what it made before the stop, so whatever the stop answers,
   the run keeps being polled to its end: `STOPPED` (or any failure) owes
-  nothing, and a run that `COMPLETED` has its price recorded.
+  nothing, and a run that `COMPLETED` has its price recorded. The client's
+  cancel sends the one stop; the runner sends another only at the route's
+  timeout. A run is polled at the route's `poll_interval_ms` at first, then
+  half as often again each time up to every 5 seconds (Monid's own pace).
 
 Status: **mock only.** Written from Monid's public API reference (read on
 18 December 2026) and checked against `tools/mock_media.py`; no run has

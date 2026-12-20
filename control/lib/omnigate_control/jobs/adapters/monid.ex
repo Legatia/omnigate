@@ -41,7 +41,24 @@ defmodule OmnigateControl.Jobs.Adapters.Monid do
   id and the number of the attempt, so a submit that is sent again (after a
   network error, or by a gateway that restarted before it recorded the run
   id) gets the first run back instead of a second, charged one. The run is
-  tagged `omnigate:<job id>` for finding it in Monid's dashboard.
+  tagged `omnigate:<job id>`.
+
+  A submit is sent again only when that can help, and never past the
+  attempt's deadline (`ctx.deadline_ms`: when it started, plus the route's
+  timeout): once after a connection error or Monid's own 5xx (not a 502,
+  which is the provider refusing, and not a 5xx that carries the provider's
+  run); while Monid says the key's first request is still running (409
+  `IDEMPOTENCY_KEY_IN_USE`); and after Monid's own rate limit (429
+  `RATE_LIMITED`, after its Retry-After). A 429 that carries the provider's
+  run, or names another limit (`SANDBOX_LIMIT_REACHED`), is final: the same
+  key would only get the same answer back.
+
+  When the run may exist but its id is not known (the submit timed out, the
+  deadline came during a wait, or Monid refused a key it had seen with
+  another body: 422 `IDEMPOTENCY_KEY_REUSED`, after a restart with a changed
+  config), the job's runs are looked up by the tag (`GET /v1/runs?tag=`) and
+  the newest one on the same endpoint is adopted, so it is followed (and, past
+  the route's timeout, stopped) instead of left running and charged.
 
   ## The file
 
@@ -66,7 +83,15 @@ defmodule OmnigateControl.Jobs.Adapters.Monid do
   Monid's stop answers 202 and moves the run to `STOPPING`; a metered
   endpoint is billed for what it made and may then settle as `COMPLETED`.
   `cancel/5` therefore always answers `:not_canceled`, and the runner polls
-  the run to its end and bills it only if it completed.
+  the run to its end and bills it only if it completed. `async_stop?/0` tells
+  the runner so, and it does not send a second stop after the one the client's
+  cancel already sent.
+
+  ## Polling
+
+  `poll_interval_ms/2` starts at the route's interval and grows by half each
+  time up to 5 seconds, the pace of Monid's own examples (most runs take 1 to
+  120 seconds): about 25 requests for a two-minute run instead of 60.
 
   ## Cost
 
@@ -95,16 +120,18 @@ defmodule OmnigateControl.Jobs.Adapters.Monid do
 
   @default_base_url "https://api.monid.ai"
   @pending ~w(READY RUNNING STOPPING)
+  @terminal ~w(COMPLETED FAILED BLOCKED STOPPED TIMED_OUT)
+  @steady_poll_ms 5_000
 
   def default_base_url, do: @default_base_url
 
-  # How often a submit is sent again, always with the same idempotency key:
-  # once after a network error or a 5xx; while Monid says the key's first
-  # request is still running (409 IDEMPOTENCY_KEY_IN_USE, "retry shortly with
-  # the same key"); and after a 429, when Retry-After says.
+  # How often a submit is sent again, always with the same idempotency key
+  # and never past the attempt's deadline (see the module doc).
   @in_use_tries 10
   @rate_tries 3
   @longest_wait_ms 30_000
+  # Looking a run up by its tag, after the deadline if need be.
+  @lookup_timeout_ms 10_000
 
   @impl true
   def submit(up, model, input, ctx) do
@@ -114,24 +141,44 @@ defmodule OmnigateControl.Jobs.Adapters.Monid do
 
       {provider, path} ->
         body = request_body(provider, path, input, ctx)
-        headers = [{"idempotency-key", idempotency_key(ctx)} | headers(ctx)]
-        send_submit("#{up.base_url}/v1/run", headers, JSON.encode!(body), ctx, %{transient: 1, in_use: @in_use_tries, rate: @rate_tries})
+
+        s = %{
+          up: up,
+          ctx: ctx,
+          provider: provider,
+          path: path,
+          url: "#{up.base_url}/v1/run",
+          headers: [{"idempotency-key", idempotency_key(ctx)} | headers(ctx)],
+          body: JSON.encode!(body),
+          deadline: Map.get(ctx, :deadline_ms) || System.os_time(:millisecond) + Map.get(ctx, :timeout_ms, 60_000)
+        }
+
+        send_submit(s, %{transient: 1, in_use: @in_use_tries, rate: @rate_tries})
     end
   end
 
-  defp send_submit(url, headers, body, ctx, left) do
-    # A synchronous run answers when the provider does: wait as long as the
-    # route allows, so a slow run is not sent again (and paid twice).
-    answer = Http.request(:post, url, headers, body, timeout: Map.get(ctx, :timeout_ms, 60_000), max_body: Adapter.inline_cap(ctx))
+  defp send_submit(s, left) do
+    case left_ms(s) do
+      # Nothing more may be sent; a run the key already made is looked for.
+      ms when ms <= 0 ->
+        adopt(s, {:error, "monid_timeout: the route's time ran out before Monid answered the run"})
 
+      # A synchronous run answers when the provider does: wait for it up to
+      # the deadline, never longer.
+      ms ->
+        answer = Http.request(:post, s.url, s.headers, s.body, timeout: ms, max_body: Adapter.inline_cap(s.ctx))
+        answered(answer, s, left)
+    end
+  end
+
+  defp answered(answer, s, left) do
     case answer do
       {:ok, %{status: status, body: resp}} when status in 200..299 ->
         case decode(resp) do
           %{"runId" => id} = run when is_binary(id) and id != "" ->
-            case interpret(run) do
-              :pending -> {:async, id, %{}}
-              final -> final
-            end
+            # A run whose status is not final, or not one the gateway knows,
+            # is under way: polled, and stopped at the route's timeout.
+            if run["status"] in @terminal, do: interpret(run), else: {:async, id, %{}}
 
           _ ->
             {:error, "monid_unexpected_response: the run answer names no runId"}
@@ -140,24 +187,107 @@ defmodule OmnigateControl.Jobs.Adapters.Monid do
       {:error, :response_too_large} ->
         too_large()
 
+      # The request may have reached Monid and its run be under way: it is
+      # looked for, never sent again (a synchronous run would be waited for
+      # a second time).
+      {:error, :timeout} ->
+        adopt(s, refused(answer))
+
+      # The key's first request is still running: its run exists. Asked
+      # again while there are tries and time, else looked up.
       {:ok, %{status: 409} = resp} ->
-        if left.in_use > 0 and error_code(resp.body) == "IDEMPOTENCY_KEY_IN_USE" do
-          Process.sleep(wait_ms(resp, 2_000))
-          send_submit(url, headers, body, ctx, %{left | in_use: left.in_use - 1})
+        cond do
+          error_code(resp.body) != "IDEMPOTENCY_KEY_IN_USE" -> refused(answer)
+          left.in_use > 0 -> again(s, %{left | in_use: left.in_use - 1}, wait_ms(resp, 2_000), fn -> adopt(s, refused(answer)) end)
+          true -> adopt(s, refused(answer))
+        end
+
+      {:ok, %{status: 422} = resp} ->
+        if error_code(resp.body) == "IDEMPOTENCY_KEY_REUSED", do: adopt(s, refused(answer)), else: refused(answer)
+
+      # Monid's own rate limit only: a provider's 429 comes back with its run,
+      # and another limit (a workspace cap) answers the same until it is lifted.
+      {:ok, %{status: 429} = resp} ->
+        if left.rate > 0 and not run_body?(resp.body) and error_code(resp.body) == "RATE_LIMITED" do
+          again(s, %{left | rate: left.rate - 1}, wait_ms(resp, 1_000), fn -> refused(answer) end)
         else
           refused(answer)
         end
 
-      {:ok, %{status: 429} = resp} when left.rate > 0 ->
-        Process.sleep(wait_ms(resp, 1_000))
-        send_submit(url, headers, body, ctx, %{left | rate: left.rate - 1})
+      # Monid's own fault, once more with the same key; a 502 is the provider
+      # refusing, and a 5xx with a run body is the provider's answer.
+      {:ok, %{status: status} = resp} when status >= 500 ->
+        if left.transient > 0 and status != 502 and not run_body?(resp.body),
+          do: send_submit(s, %{left | transient: 0}),
+          else: refused(answer)
 
-      # The same request again with the same key: Monid gives back the first run.
-      _ when left.transient > 0 ->
-        if transient?(answer), do: send_submit(url, headers, body, ctx, %{left | transient: left.transient - 1}), else: refused(answer)
+      # A connection refused or cut: the same request again with the same key.
+      {:error, _} when left.transient > 0 ->
+        send_submit(s, %{left | transient: 0})
 
       _ ->
         refused(answer)
+    end
+  end
+
+  defp left_ms(s), do: s.deadline - System.os_time(:millisecond)
+
+  # Wait `ms` and send again, unless that would pass the deadline.
+  defp again(s, left, ms, give_up) do
+    if ms < left_ms(s) do
+      Process.sleep(ms)
+      send_submit(s, left)
+    else
+      give_up.()
+    end
+  end
+
+  # The newest run of this job on this endpoint, found by the job's tag, as
+  # `{:async, id, %{}}`; else `fallback`.
+  defp adopt(s, fallback) do
+    case s.ctx[:job_id] do
+      id when is_binary(id) and id != "" ->
+        query = URI.encode_query(%{"tag" => "omnigate:" <> id, "limit" => "50"})
+
+        case Http.request(:get, "#{s.up.base_url}/v1/runs?#{query}", headers(s.ctx), nil, timeout: @lookup_timeout_ms, max_body: 4 * 1024 * 1024) do
+          {:ok, %{status: 200, body: body}} ->
+            case newest_run(decode(body), s.provider, s.path) do
+              nil -> fallback
+              run_id -> {:async, run_id, %{}}
+            end
+
+          _ ->
+            fallback
+        end
+
+      _ ->
+        fallback
+    end
+  end
+
+  @doc false
+  def newest_run(%{"items" => items}, provider, path) when is_list(items) do
+    items
+    |> Enum.filter(fn
+      %{"runId" => id} = run when is_binary(id) and id != "" ->
+        Map.get(run, "provider", provider) == provider and Map.get(run, "endpoint", path) == path
+
+      _ ->
+        false
+    end)
+    |> Enum.max_by(&to_string(&1["createdAt"]), fn -> nil end)
+    |> case do
+      %{"runId" => id} -> id
+      nil -> nil
+    end
+  end
+
+  def newest_run(_, _provider, _path), do: nil
+
+  defp run_body?(body) do
+    case decode(body) do
+      %{"runId" => id, "status" => _} when is_binary(id) -> true
+      _ -> false
     end
   end
 
@@ -220,6 +350,15 @@ defmodule OmnigateControl.Jobs.Adapters.Monid do
     :not_canceled
   end
 
+  @impl true
+  def async_stop?, do: true
+
+  @impl true
+  def poll_interval_ms(base, polls) do
+    cap = max(base, @steady_poll_ms)
+    min(round(base * :math.pow(1.5, min(polls, 30))), cap)
+  end
+
   @doc false
   def interpret(%{"status" => status}) when status in @pending, do: :pending
 
@@ -244,7 +383,9 @@ defmodule OmnigateControl.Jobs.Adapters.Monid do
     {:error, Text.line("monid_#{String.downcase(status)}: #{detail(run)}", 300)}
   end
 
-  def interpret(%{"status" => status}) when is_binary(status), do: {:error, Text.line("monid_unexpected_status: #{status}", 120)}
+  # A status Monid may add later: under way. The route's timeout ends it, and
+  # the runner stops the run then instead of leaving it running.
+  def interpret(%{"status" => status}) when is_binary(status), do: :pending
   def interpret(_), do: {:error, "monid_unexpected_response: no run status"}
 
   defp done(outputs, output) do

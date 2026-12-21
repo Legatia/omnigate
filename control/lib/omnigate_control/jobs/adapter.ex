@@ -57,7 +57,21 @@ defmodule OmnigateControl.Jobs.Adapter do
   """
   @callback billable(input :: map()) :: billable()
 
-  @optional_callbacks poll: 5, cancel: 5
+  @doc """
+  True when `cancel/5` only sends a stop and always answers `:not_canceled`
+  (the provider settles the run later, as Monid's asynchronous stop does). The
+  runner then sends no second stop after the one a client's cancel already
+  sent, and follows the run to its end.
+  """
+  @callback async_stop?() :: boolean()
+
+  @doc """
+  The wait before poll number `polls` (0 for the first), given the route's
+  `poll_interval_ms`; without this callback every wait is the route's.
+  """
+  @callback poll_interval_ms(base_ms :: pos_integer(), polls :: non_neg_integer()) :: pos_integer()
+
+  @optional_callbacks poll: 5, cancel: 5, async_stop?: 0, poll_interval_ms: 2
 
   alias OmnigateControl.Jobs.Adapters
   alias OmnigateControl.Text
@@ -99,7 +113,7 @@ defmodule OmnigateControl.Jobs.Adapter do
   ever apply to the target's `default_seconds`; the config loader insists
   that one is set.
   """
-  def takes_duration?(kind), do: kind in ~w(replicate fal xai_video sume)
+  def takes_duration?(kind), do: kind in ~w(replicate fal xai_video sume monid)
 
   @doc """
   The same question for one target: an ElevenLabs upstream takes a duration
@@ -160,9 +174,10 @@ defmodule OmnigateControl.Jobs.Adapter do
   def for_kind("xai_video"), do: Adapters.XaiVideo
   def for_kind("gemini_interactions"), do: Adapters.GeminiInteractions
   def for_kind("sume"), do: Adapters.Sume
+  def for_kind("monid"), do: Adapters.Monid
   def for_kind(_), do: nil
 
-  def kinds, do: ~w(replicate fal openai_images elevenlabs gemini xai_video gemini_interactions sume)
+  def kinds, do: ~w(replicate fal openai_images elevenlabs gemini xai_video gemini_interactions sume monid)
 
   # -- helpers shared by adapters -------------------------------------------
 

@@ -81,12 +81,14 @@ defmodule OmnigateControl.Jobs.Runner do
     end
   end
 
-  # The job was canceled and the provider has it under an id.
-  defp after_cancel(job, index, t) do
+  # The job was canceled and the provider has it under an id. `stop_sent`:
+  # the client's cancel already told the provider (`Jobs.cancel/2`), so an
+  # adapter whose stop only asks (`async_stop?/0`) is not asked twice.
+  defp after_cancel(job, index, t, stop_sent \\ false) do
     run = job["run"]
 
     stopped =
-      can_cancel?(t) and
+      can_cancel?(t) and not (stop_sent and optional?(t.adapter, :async_stop?, 0) and t.adapter.async_stop?()) and
         apply(t.adapter, :cancel, [t.upstream, t.target.model, run["provider_id"], run["provider_state"] || %{}, t.ctx]) != :not_canceled
 
     if stopped do
@@ -104,19 +106,39 @@ defmodule OmnigateControl.Jobs.Runner do
 
   defp can_cancel?(t), do: function_exported?(t.adapter, :cancel, 5) and not Map.get(t, :cannot_cancel, false)
 
+  defp optional?(adapter, name, arity), do: Code.ensure_loaded?(adapter) and function_exported?(adapter, name, arity)
+
   # An adapter's "done", with what the provider measured (nothing, as a rule).
   defp done({:done, outputs}), do: {:done, outputs, %{}}
   defp done({:done, outputs, %{} = measured}), do: {:done, outputs, measured}
   defp done(other), do: other
 
   # What the job is billed for: the request as the adapter sends it, and the
-  # seconds the provider says it made in place of those asked for.
+  # seconds the provider says it made in place of those asked for, but never
+  # more than were asked for (or the target's default) nor than its
+  # `max_seconds`. A figure in other units (milliseconds), or a longer run
+  # than the client asked for, is then never billed past what was agreed.
   defp billable(t, input) do
     billable = Adapter.billable(t.adapter, input, t.target)
 
     case Map.get(t, :measured, %{}) do
-      %{seconds: s} when is_number(s) and s > 0 -> Map.put(billable, :seconds, s)
-      _ -> billable
+      %{seconds: s} when is_number(s) and s > 0 ->
+        case measured_cap(t.target, Map.get(billable, :seconds, 0)) do
+          cap when is_number(cap) and cap > 0 -> Map.put(billable, :seconds, min(s, cap))
+          _ -> billable
+        end
+
+      _ ->
+        billable
+    end
+  end
+
+  defp measured_cap(target, requested) do
+    asked = Jobs.billed_seconds(target, requested)
+
+    case Map.get(target, :max_seconds) do
+      max when is_number(max) and max > 0 -> min(asked, max)
+      _ -> asked
     end
   end
 
@@ -138,6 +160,13 @@ defmodule OmnigateControl.Jobs.Runner do
   end
 
   defp canceled_pending?(id), do: Jobs.provider_pending?(with_store(fn -> Store.get(id) end) || %{})
+
+  defp ended?(id) do
+    case with_store(fn -> Store.get(id) end) do
+      nil -> true
+      job -> Jobs.terminal?(job) and not Jobs.provider_pending?(job)
+    end
+  end
 
   # Run `fun`, which reads or writes job state. While the store is restarting
   # its tables do not exist (reads raise) and its process is gone (calls
@@ -234,7 +263,8 @@ defmodule OmnigateControl.Jobs.Runner do
           timeout_ms: route.timeout_s * 1000,
           max_inline_bytes: inline_cap(),
           router: Map.get(target, :router),
-          api: Map.get(target, :api)
+          api: Map.get(target, :api),
+          max_cost_usd: Map.get(target, :max_cost_usd)
         }
 
         {:ok, %{upstream: upstream, adapter: adapter, ctx: ctx}}
@@ -260,7 +290,12 @@ defmodule OmnigateControl.Jobs.Runner do
         end)
 
       with {:ok, job} <- started do
-        case done(t.adapter.submit(t.upstream, t.target.model, Jobs.input!(job), Map.merge(t.ctx, %{job_id: job["id"], attempt: index}))) do
+        # The submit is bounded by the attempt's deadline: past it the
+        # runner's own timeout would end the attempt, and a reconcile may
+        # already be closing a canceled job's account.
+        submit_ctx = Map.merge(t.ctx, %{job_id: job["id"], attempt: index, deadline_ms: now + t.timeout_ms})
+
+        case done(t.adapter.submit(t.upstream, t.target.model, Jobs.input!(job), submit_ctx)) do
           {:async, provider_id, state} ->
             # Recorded also for a job canceled while the submit was in flight:
             # its account is still open, and closing it takes the id.
@@ -292,7 +327,8 @@ defmodule OmnigateControl.Jobs.Runner do
   end
 
   defp poll_loop(job, index, t, errors) do
-    Process.sleep(ConfigStore.get().media.poll_interval_ms)
+    Process.sleep(poll_interval(t))
+    t = Map.update(t, :polls, 1, &(&1 + 1))
     current = with_store(fn -> Store.get(job["id"]) end)
     run = job["run"]
 
@@ -301,8 +337,9 @@ defmodule OmnigateControl.Jobs.Runner do
         cancel_provider(job)
 
       # Canceled by the client just now, on a provider that can be told so.
+      # (`Jobs.cancel/2` has already sent the provider a stop.)
       Jobs.provider_pending?(current) and can_cancel?(t) ->
-        after_cancel(current, index, t)
+        after_cancel(current, index, t, true)
 
       # Finished some other way. (A canceled job on a provider that cannot be
       # stopped is polled on below, to learn whether the call completes.)
@@ -322,6 +359,11 @@ defmodule OmnigateControl.Jobs.Runner do
           {:transient, _reason} -> poll_loop(job, index, t, errors + 1)
         end
     end
+  end
+
+  defp poll_interval(t) do
+    base = ConfigStore.get().media.poll_interval_ms
+    if optional?(t.adapter, :poll_interval_ms, 2), do: t.adapter.poll_interval_ms(base, Map.get(t, :polls, 0)), else: base
   end
 
   # Record a failed attempt and move on to the next target.
@@ -377,6 +419,13 @@ defmodule OmnigateControl.Jobs.Runner do
       # billed, but nothing of it is fetched or kept.
       canceled_pending?(job["id"]) ->
         settle_canceled(job["id"], completed(job, t, min(count, media.max_outputs_per_job)))
+
+      # Ended under the runner and its account already closed (by a runner a
+      # reconcile started, say): nobody will be given these files, so none is
+      # downloaded.
+      ended?(job["id"]) ->
+        Logger.warning("job #{job["id"]}: #{t.upstream.name} finished after the job had ended; its outputs are not fetched")
+        :ok
 
       # What a provider's answer lists is not ours to trust: each entry is a
       # download of up to `max_output_bytes`.

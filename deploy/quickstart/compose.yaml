@@ -30,6 +30,7 @@ services:
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
       XAI_API_KEY: ${XAI_API_KEY:-}
       SUME_API_KEY: ${SUME_API_KEY:-}
+      MONID_API_KEY: ${MONID_API_KEY:-}
       NEAR_AI_API_KEY: ${NEAR_AI_API_KEY:-}
     ports:
       - "127.0.0.1:4000:4000"
